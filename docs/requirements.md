@@ -178,10 +178,19 @@ pi-roam-effect-ui/
 - **FR-8.3**: Removing the element from the Effect UI view cleanly removes the portal on `Mount` finalization.
 - **FR-8.4**: Supports embedding contributed registries (`GitHubPrActions`), Pi Roam's `WorkingMark` (`@earendil-works/pi-roam/v1/web/transcript`, with a pure-CSS 6-dot fallback if `pi.transcript` is disabled), and Pi Roam base components (`<HostedView>`, `<Settings>`, `<AddThing>`, `<TextEditor>`, `<CodeText>`, `<Markdown>`).
 
-### FR-9: Observability & Error Reporting
+### FR-9: Observability, Error Reporting & `@effect/ui-devtools` Hook
 - **FR-9.1**: `PiMessageLogLayer` intercepts `Failed` and `LayerFailed` entries, formats the `Cause`, and calls Pi Roam's `reportError(what, error)`.
 - **FR-9.2**: Default styled `fallback` renderer matching Pi Roam's `ErrorLine` styling.
 - **FR-9.3**: Optional dev-mode `MessageLog.makeMemory({ capacity })` fanout for debugging messages/model state.
+- **FR-9.4 (`EffectUiDebugSinks` Extension Hook for `@effect/ui-devtools`)**:
+  - `igouss.effect-ui` exposes a Chord Web Registry `EffectUiDebugSinks` allowing an optional companion plugin (`igouss.effect-ui-devtools`) to attach both a `MessageLog` sink (fanned out with `PiMessageLogLayer` via `MessageLog.fanoutAll`) and a `BrowserHost.Controllables` registry (combined via `controllablesAll`), with **zero bundle or runtime overhead** when no DevTools plugin is installed/enabled.
+  - Consumer plugins and islands require zero changes to participate in DevTools inspection, Pick, Time travel, or agent inspection—every mounted `<EffectIsland />` automatically reports to the shared `MessageLog` and registers with `Controllables`.
+- **FR-9.5 (Companion `igouss.effect-ui-devtools` Plugin — Phase 6)**:
+  - Packaged as an optional toggleable Pi Roam plugin (`"default": "off"`, `"requires": ["igouss.effect-ui"]`) so production/everyday pages carry zero DevTools bundle weight.
+  - **Do NOT mount** `@effect/ui-devtools`'s stock `DevTools.layer({ panel: true })` `srcdoc` iframe (blocked by Pi Roam's `style-src 'self'` CSP) or loopback server `127.0.0.1:4774` (blocked by `connect-src 'self'` CSP).
+  - **Server + Agent Tools (`server.ts` / `worker.ts`)**: When enabled for a tab (opt-in toggle via ⌘K or Preferences), stream encoded `MessageLog.Wire` batches over a Chord remote contract on `/chord` into `@effect/ui-devtools/Inspector` on the server, and expose native Pi Roam Code Mode agent tools (`igouss__effect_ui_devtools__*`: `list_sessions`, `list_instances`, `list_entries`, `count_entries`, `get_entry`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, plus explicit opt-in `show_entry` / `resume` / `dispatch`). Respects `Schema.Redacted` placeholders and Pi Roam's authentication/permissions remotely and over Tailscale.
+  - **Human Inspector UI**: Provide a CSP-safe native Pi Roam inspector (`modalRouteView` opened via ⌘K **"Open Effect UI Inspector"** or session `sidePart`, built in Effect UI with `MessageLog.noop` + static `theme.css` + CSSOM Pick highlight) and/or serve `@effect/ui-devtools/dist/viewer.html` on `/x/igouss.effect-ui-devtools/viewer` with its own route `Http` CSP over same-origin WebSocket.
+  - **Optional WebMCP**: Support opt-in `DevTools.layer({ panel: false, webMcp: true })` for external `chrome-devtools-mcp` browser sessions without triggering the `srcdoc` CSP issue.
 
 ### FR-10: Styling, Curated `effect/ui/kit` Elanor Theme & Packaging
 - **FR-10.1**: `igouss.effect-ui/web.tsx` loads **one** static, CSP-compliant `theme.css` styling `effect/ui/kit` primitives using Pi Roam's 491 `--semantic-*` Elanor tokens (automatically honoring both `prefers-color-scheme` and Pi Roam's manual `[data-color-scheme="dark"]` / `[data-color-scheme="light"]` overrides; zero inline `<style>` tags; verified `effect/ui/html` writes inline styles via CSSOM under `style-src-attr 'none'`). Preserve original colours of embedded images and documents. Include `[data-selectable] { -webkit-user-select: text; user-select: text; }` so both mouse selection (including Safari) and Pi Roam's Cmd+A (`pane-commands.tsx`) work automatically on read-only panes.
@@ -253,7 +262,7 @@ To prove the Shared Runtime Plugin end-to-end on a real plugin, the acceptance m
 - Unit test with `makeTestPiChord()` and `TestClock`.
 
 ### Phase 2 — Platform Services, `defineEffectFeature` & Lazy `LiveHostTier`
-- Implement `PiHost`, `PiLinks`, `PiRoute`, `PiSlots` (`pageSlotAtom`), `PiI18n` (`followActiveLanguage`), `PiViewport`, `PiPaneVisibility`, `PiMessageLogLayer` (`reportError`), and `defineEffectFeature` (`WeakMap<EffectUi, T>`).
+- Implement `PiHost`, `PiLinks`, `PiRoute`, `PiSlots` (`pageSlotAtom`), `PiI18n` (`followActiveLanguage`), `PiViewport`, `PiPaneVisibility`, `PiMessageLogLayer` (`reportError`), `EffectUiDebugSinks` registry hook (`MessageLog` + `Controllables` fanout), and `defineEffectFeature` (`WeakMap<EffectUi, T>`).
 - Wire `EffectUiPlatform` registry + lazy `getOrCreateHostTier(host)` + `pageHold` lifecycle in `web.tsx` with two-tier reload isolation.
 - Unit test consumer reload vs runtime reload teardown and mount-order independence (verifying zero leaked holds/closures).
 
@@ -268,6 +277,11 @@ To prove the Shared Runtime Plugin end-to-end on a real plugin, the acceptance m
 
 ### Phase 5 — End-to-End Pilot (`igouss.pr-arch-review`)
 - Install `igouss.effect-ui` on Pi Roam, migrate `igouss.pr-arch-review`, verify bundle sizes, tests, live UI, and hot-reload.
+
+### Phase 6 — Optional DevTools Plugin (`igouss.effect-ui-devtools`)
+- Build companion plugin (`"default": "off"`, `"requires": ["igouss.effect-ui"]`) attaching to `EffectUiDebugSinks`.
+- Stream `MessageLog.Wire` batches over `/chord` to server-side `@effect/ui-devtools/Inspector` and expose native Pi Roam agent tools (`list_sessions`, `list_instances`, `list_entries`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, explicit opt-in `dispatch` / `show_entry` / `resume`).
+- Ship CSP-safe human inspector UI (native `modalRouteView` / `sidePart` with `MessageLog.noop` and/or `/x/igouss.effect-ui-devtools/viewer` serving `dist/viewer.html` with route-level CSP), plus optional `panel: false` WebMCP toggle.
 
 ---
 

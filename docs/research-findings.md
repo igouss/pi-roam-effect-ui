@@ -7,6 +7,7 @@
 - `@earendil-works/pi-schema`: bundled with Pi Roam `1.12.0`
 - `@earendil-works/design-tokens`: `0.2.3`
 - `effect`: `4.2.3` (`effect/ui`, `effect/ui/html`, `effect/ui/kit`, `effect/ui/testing`, `effect/ui/html/testing`)
+- `@effect/ui-devtools`: `4.2.3` (`@effect/ui-devtools/Inspector`, `@effect/ui-devtools/DevTools`, `@effect/ui-devtools/DevToolsHeadless`, `@effect/ui-devtools/node`)
 
 **Target scope:** Authoring custom user plugins (e.g. `igouss.*` plugins) idiomatically in Effect UI while integrating natively into Pi Roam's built-in web UI with zero Pi Roam fork and zero bundle duplication across plugins.
 
@@ -224,6 +225,32 @@ Verified in `@earendil-works/pi-schema/dist/index.d.ts`:
 - `effect/ui/html/testing`: `HtmlScene`, `HtmlLocator`, `HtmlPlay`, `BrowserCase`, `TestHtmlHost`, `TestGlobalEvents`, `TestMediaQueries`, `TestAnimationFrames`.
 - Runs cleanly under Node's built-in test runner (`node --test`) alongside Pi Roam's `@earendil-works/pi-roam/v1/testing` server/worker tests. Consumer plugins pass `createTestEffectUi()` from `igouss-effect-ui/testing` (devDependency) directly into their `makeXxxView(eui)` factories.
 
+### 5.10 `@effect/ui-devtools@4.2.3` Integration & CSP Analysis
+
+Verified against `@effect/ui-devtools@4.2.3` (`src/DevTools.ts`, `src/DevToolsHeadless.ts`, `src/Inspector.ts`, `src/internal/layer.ts`, `src/internal/tools.ts`, and `README.md`) plus an empirical Chord esbuild probe:
+
+**What `@effect/ui-devtools` provides:**
+- **`Inspector` (`@effect/ui-devtools/Inspector`)**: Pure headless core (zero DOM, zero iframe, zero `<style>`) that ingests `MessageLog.Wire` frames (`MessageLog.makeEncoded`) and maintains timeline entries, causal chains (`#n`), instance trees, current/historical Model & Query state, Model diffs, and `Schema.Redacted` placeholder safety.
+- **Browser Overlay (`DevTools.layer`)**: Floating corner button/panel with Timeline, Instance tree, Causal chain, Model diff (`CHANGED` badge), **Pick** (click element -> owning instance), **Time travel** (pause root & render `inert` copy at entry `#n`), **Stop recording** filters, and optional **WebMCP** (`document.modelContext`).
+- **Agent / MCP Tools (`internal/tools.ts`, `@effect/ui-devtools/node`)**: 16 structured inspection & control tools (`list_sessions`, `list_instances`, `list_entries`, `count_entries`, `get_entry`, `get_chain`, `get_state`, `diff_state`, `show_entry`, `resume`, `set_recording`, `get_message_schema`, `find_instances`, `get_picked`, `dispatch`, `wait`).
+
+**Empirical Chord esbuild & CSP audit (critical blockers found in `internal/layer.ts`):**
+- **Bundler check**: Both `@effect/ui-devtools/Inspector` (**41.7 KB gz** standalone; much less marginal overlap with `effect`) and `@effect/ui-devtools/DevTools` (**178.5 KB gz** standalone) compile under Chord's exact esbuild flags with **0 errors**.
+- **CSP Blocker 1 — Stock overlay iframe (`internal/layer.ts:430-442`, `110-118`)**: `DevTools.layer({ panel: true })` creates an `iframe.srcdoc` containing an inline `<style>` tag AND sets `frame.setAttribute("style", ...)` and `box.setAttribute("style", ...)`. Under Pi Roam's strict `style-src 'self'` CSP (`chord/dist/node/surfaces/web.js:35`), **the stock `panel: true` overlay is blocked by CSP** (an `iframe.srcdoc` inherits its parent document's CSP).
+- **CSP Blocker 2 — Loopback server (`127.0.0.1:4774`)**: Pi Roam sets `connect-src 'self' ws(s)://<origin>` (`chord/dist/node/http/headers.js:113`), which **blocks** connecting from the browser page to `ws://127.0.0.1:4774` (and loopback port 4774 would not work over Tailscale/remote Pi Roam anyway).
+
+**Clean Pi Roam-native solution (zero CSP violations, works remotely over Tailscale, zero extra ports):**
+1. **Extension hook in `igouss.effect-ui` (tiny, ~0 KB overhead when off)**:
+   - Expose a Chord Web Registry `EffectUiDebugSinks` in `igouss.effect-ui` so an optional companion plugin (**`igouss.effect-ui-devtools`**, toggleable on/off in Pi Roam's Plugins tab without restart) can fan into the shared `MessageLog` (`MessageLog.fanoutAll`) and `BrowserHost.Controllables` (`controllablesAll`) without adding DevTools weight to `igouss.effect-ui` when disabled.
+2. **Native Pi Roam Agent Tools via Chord (replaces loopback MCP port 4774)**:
+   - When `igouss.effect-ui-devtools` is enabled (and recording is toggled on per person/tab), the browser streams `MessageLog.Wire` batches over a Chord remote contract on the **existing authenticated `/chord` WebSocket** (`connect-src 'self'`, works remotely/over Tailscale, enforces Pi Roam auth/permissions!).
+   - `igouss.effect-ui-devtools/server.ts` feeds frames into `@effect/ui-devtools/Inspector` in Node (zero browser overhead for history/querying!).
+   - `igouss.effect-ui-devtools/worker.ts` exposes the `@effect/ui-devtools` tools (`list_sessions`, `list_instances`, `list_entries`, `count_entries`, `get_entry`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, plus explicit opt-in `show_entry` / `resume` / `dispatch`) directly as **Pi Roam Code Mode agent tools** (`igouss__effect_ui_devtools__*`) — no `.mcp.json`, no Vite, no unauthenticated loopback port.
+3. **CSP-safe Human Inspector UI (two clean options)**:
+   - **Native Pi Roam Inspector pane/modal (preferred)**: Built with Effect UI + static `theme.css` (mounted with `MessageLog.noop` so it never logs itself), registered as a `modalRouteView` (opened via ⌘K **"Open Effect UI Inspector"**) or session `sidePart`, powered by `@effect/ui-devtools/Inspector` + `BrowserHost.Controllables` (Timeline, Causal Chains, Model Diffs, Pick via CSSOM highlight, Time Travel pause/resume). 100% `style-src 'self'` compliant and Elanor-themed.
+   - **Stock `viewer.html` on a plugin HTTP route (optional quick win)**: Serve `@effect/ui-devtools/dist/viewer.html` (589 KB, ships inside the npm package) from `igouss.effect-ui-devtools/server.ts` at `/x/igouss.effect-ui-devtools/viewer` with its own route `Http` CSP, fed via same-origin WebSocket (`/x/igouss.effect-ui-devtools/ws`, allowed by `connect-src 'self'`).
+4. **Optional WebMCP**: `DevTools.layer({ panel: false, webMcp: true })` (verified `panel: false` skips the CSP-blocked `srcdoc` iframe) can additionally register `effect_ui_*` tools on `document.modelContext` for external `chrome-devtools-mcp` browser debugging.
+
 ---
 
 ## 6. Inventory of Pi Roam UI Extension Points & Bridge Strategy
@@ -263,3 +290,4 @@ Verified in `@earendil-works/pi-schema/dist/index.d.ts`:
 | **Missing runtime plugin (if `igouss.effect-ui` is disabled)** | Consumer plugins declare `"requires": ["igouss.effect-ui"]` in `plugin.json`; `<EffectIsland />` gracefully renders a clear non-crashing notice (`NotAvailable` / waiting state) if `useRegistry(EffectUiPlatform)` is `undefined`. |
 | **Stale React closures on prop updates** | Forward latest React callbacks (`onEmit`, `onState`, `route`, `links`) through stable refs inside `<EffectIsland />` so parent re-renders never remount Effect UI trees. |
 | **TypeScript 7 (`tsgo`) compatibility** | Verify `effect@4.2.3` + `fromPiSchema` under `typescript@^7.1.2` + `erasableSyntaxOnly` + `verbatimModuleSyntax` in Phase 0. |
+| **`@effect/ui-devtools` stock overlay & port 4774 blocked by Pi Roam CSP (`style-src 'self'`, `connect-src 'self'`)** | Expose `EffectUiDebugSinks` registry hook in `igouss.effect-ui` and build optional `igouss.effect-ui-devtools` plugin using headless `@effect/ui-devtools/Inspector`: stream Wire frames over `/chord` to server-side `Inspector` + native Pi Roam agent tools, and render a CSP-safe native Pi Roam inspector modal/pane (or serve `viewer.html` at `/x/igouss.effect-ui-devtools/viewer` with its own route CSP). |
