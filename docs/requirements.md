@@ -132,6 +132,10 @@ pi-roam-effect-ui/
   - `defineThingQuery(Kind, { name, read, schema })` -> `Kind.contract` with `paramsOf(workspace, thing)`
   - `WorkspaceQuery`, `ThingsListQuery`, `ManagedThingsListQuery`, `SelectionListQuery`, `LocateQuery`, `TargetNamesQuery`, `MeQuery`, `PublicBaseQuery`
 - **FR-3.3 (1-Wave `thingPage` Handoff)**: For views/status lines where Pi Roam's `thingPage` declares `read: [...]` for 1-wave loading, extract pure `{ data, can }` snapshots from `held` once at the thin React boundary (satisfying Pi Roam's read-tracker) and pass them into the Effect UI component via props (or seed `Query.Cache`) with zero extra round-trips.
+- **FR-3.4 (4-State Query View & Passive Pane Opening)**:
+  - Provide a canonical 4-state `Query.StreamService` view helper that explicitly distinguishes **loading** (`UiLoadingStatus` / `WorkingMark`), **empty** (`UiEmptyState`), **refused read** (`ChordUnavailableError` -> `UiNotAvailable`), and **failure** (`ChordFailedError` -> `UiErrorLine`).
+  - Opening a pane must be passive: component `init` subscribes to `Query.StreamService` reads only and never fires a mutating `Command.Service` or background sync on mount.
+  - Observability/status views should show when a reading was sampled and represent missing readings as explicit gaps rather than `0`.
 
 ### FR-4: Typed Mutations via `Command.Service`
 - **FR-4.1**: Provide `defineChordCommand(options)` wrapping `Command.Service`:
@@ -177,10 +181,16 @@ pi-roam-effect-ui/
 - **FR-9.2**: Default styled `fallback` renderer matching Pi Roam's `ErrorLine` styling.
 - **FR-9.3**: Optional dev-mode `MessageLog.makeMemory({ capacity })` fanout for debugging messages/model state.
 
-### FR-10: Styling & Curated `effect/ui/kit` Elanor Theme
-- **FR-10.1**: `igouss.effect-ui/web.tsx` loads **one** static, CSP-compliant `theme.css` styling `effect/ui/kit` primitives using Pi Roam's 491 `--semantic-*` Elanor tokens (automatic light/dark mode, zero inline `<style>` tags).
-- **FR-10.2**: Curate ~15–20 core `effect/ui/kit` primitives first (`Button`, `Input`, `Checkbox`, `Switch`, `Select`, `Combobox`, `Field`, `Fieldset`, `Form`, `Dialog`, `AlertDialog`, `Drawer`, `Popover`, `Menu`, `ContextMenu`, `Tooltip`, `Tabs`, `Accordion`, `Collapsible`, `ScrollArea`, `Separator`) to keep the single shared runtime plugin around ~250–270 KB gz, expanding on demand.
-- **FR-10.3**: Provide styled helpers (`UiButton`, `UiField`, `UiTextInput`, `UiTextArea`, `UiCheckbox`, `UiSwitch`, `UiSelect`, `UiStack`, `UiRow`, `UiCard`, `UiBadge`, `UiDialog`, `UiDrawer`, `UiPopover`, `UiMenu`, `UiErrorLine`, `UiNotAvailable`, `UiEmptyState`) with `{ preventDefault: true }` on handled navigation/dismissal keys so Pi Roam's `key-dispatch.ts` does not double-handle them.
+### FR-10: Styling, Curated `effect/ui/kit` Elanor Theme & Packaging
+- **FR-10.1**: `igouss.effect-ui/web.tsx` loads **one** static, CSP-compliant `theme.css` styling `effect/ui/kit` primitives using Pi Roam's 491 `--semantic-*` Elanor tokens (automatic light/dark mode, zero inline `<style>` tags). Preserve original colours of embedded images and documents.
+- **FR-10.2 (Rule of Two)**: Curate ~15–20 core `effect/ui/kit` primitives first (`Button`, `Input`, `Checkbox`, `Switch`, `Select`, `Combobox`, `Field`, `Fieldset`, `Form`, `Dialog`, `AlertDialog`, `Drawer`, `Popover`, `Menu`, `ContextMenu`, `Tooltip`, `Tabs`, `Accordion`, `Collapsible`, `ScrollArea`, `Separator`) to keep the single shared runtime plugin around ~250–270 KB gz. Keep specialised UI local to a consumer plugin until at least two plugins need it, then extract the shared primitive together with its styles.
+- **FR-10.3 (Host-Aligned Primitives, Accessibility & Selection)**:
+  - Provide styled helpers mirroring Pi Roam's host control vocabulary: `UiButton` (`pending` state for actions), `UiIconButton` (TypeScript-required translated `ariaLabel`), `UiTitleRow` (omitting repeated headings when the session tab or phone strip already names the pane), `UiRowList` (`UiCheckRow`, `UiSwitchRow`, `UiPickRow`, `UiValueRow`, `UiRowNote`), `UiSearchField` (required translated `clearLabel`, `autoFocus={false}` by default), `UiConfirmPopover` (row-anchored) / `UiConfirmSheet` (unanchored), `UiField`, `UiTextInput`, `UiTextArea`, `UiSelect`, `UiStack`, `UiRow`, `UiCard`, `UiBadge`, `UiDialog`, `UiDrawer`, `UiPopover`, `UiMenu`, `UiLoadingStatus` (bridging Pi Roam's `WorkingMark` from `@earendil-works/pi-roam/v1/web/transcript` paired with a translated label for data loads), `UiErrorLine`, `UiNotAvailable`, and `UiEmptyState`.
+  - Apply `{ preventDefault: true }` on handled navigation/dismissal keys so Pi Roam's `key-dispatch.ts` does not double-handle them. On row deletion, move focus to the next row or section heading rather than dropping focus to `<body>`.
+  - For read-only panes, mark visible content regions with `data-selectable` while keeping interactive toolbars and controls outside the selectable region.
+- **FR-10.4 (Manifest Icon & Pure-CommonMark README)**:
+  - Declare a distinct semantic `"icon"` token from Pi Roam's built-in `PLUGIN_ICONS` table in `plugin.json` (e.g. `"layers"` for `igouss.effect-ui`), never omitting it to fall back to `"shapes"`.
+  - Keep plugin `README.md` pure text CommonMark (no inline `<svg>`/HTML and no external `https://` image URLs, which Pi Roam's plugin viewer and CSP strip/block).
 
 ### FR-11: Testing Harness (`igouss-effect-ui/testing`)
 - **FR-11.1**: Export `createTestEffectUi()`, `makeTestPiChord()`, and `makeTestPiLayer()` so consumer plugins can test `makeXxxView(testEui)` directly in `npm test` with zero React and zero browser.
@@ -201,7 +211,8 @@ pi-roam-effect-ui/
 - **NFR-3 (TypeScript & Biome Plugin Kit Compliance)**: Passes `tsc --noEmit` with `@earendil-works/pi-roam/tsconfig.plugin.json` (`strict`, `verbatimModuleSyntax`, `erasableSyntaxOnly`), `biome check`, and `pi-roam plugin check`.
 - **NFR-4 (Zero Generation Leaks)**: Unmounting an island, reloading a consumer plugin, or reloading `igouss.effect-ui` releases 100% of Chord references, DOM listeners, timers, portals, and Effect fibers.
 - **NFR-5 (StrictMode Resilience)**: Handles React 19 StrictMode mount -> unmount -> remount cleanly without double-holding or losing cached data.
-- **NFR-6 (Accessibility & Unique IDs)**: Built on `effect/ui/kit` + typed ARIA; simultaneous mounts never collide on generated element IDs.
+- **NFR-6 (Accessibility & Unique IDs)**: Built on `effect/ui/kit` + typed ARIA; simultaneous mounts never collide on generated element IDs; icon buttons enforce translated accessible names at the type level.
+- **NFR-7 (Theme & Viewport Continuity)**: Changing color scheme (light/dark) or narrow/wide viewport (`PiViewport`) while an input has focus must preserve the local draft, text selection, and DOM focus without remounting `<EffectIsland />`. Verified in `test/island.test.tsx` and Chromium.
 
 ---
 
@@ -212,13 +223,13 @@ To prove the Shared Runtime Plugin end-to-end on a real plugin, the acceptance m
 1. **Manifest & Bundle Verification**:
    - `igouss.pr-arch-review/plugin.json` adds `"igouss.effect-ui"` to `"requires"`.
    - `igouss.pr-arch-review` web facet builds to **< 15 KB gz** (zero bundled `effect` code).
-2. **`PolicyScreen` (`thingPage` view)**:
-   - Replaces 7 `useState` hooks + `useEffect` sync with a pure Effect UI `Model` separating server config (`fromPiSchema(ArchPolicyConfig)`) from local dirty draft edits.
-   - Replaces `action.run(...).then(() => setSaved(true))` with a typed `ConfigurePolicy` `Command.Service` that exhaustively handles success vs `ChordRefusedError` (fixing the false-"Saved" bug).
+2. **`PolicySettings` (`thingPage` settings)**:
+   - Models server config (`fromPiSchema(ArchPolicyConfig)`) separately from local dirty draft edits so live `Query.StreamService` updates preserve unsaved user edits (and surface stale-revision conflicts rather than clobbering the draft).
+   - Uses a typed `ConfigurePolicy` `Command.Service` that exhaustively handles success vs `ChordRefusedError` and pairs `UiRowList` / `UiSwitchRow` / `UiField` with `UiButton` (`pending`).
 3. **`ReviewerStatus` (`thingPage` status line)**:
-   - 1-wave handoff (`effectStatusView`) + live `PiI18n` formatting.
+   - 1-wave handoff (`effectStatusView`) + live `PiI18n` formatting + `WorkingMark` when reviews are pending.
 4. **`ReviewerScreen` (`thingPage` view)**:
-   - Live-streaming `reviews` list via `Query.StreamService` + Elanor-tokenized `UiCard` / `UiBadge` + `PiLinks`.
+   - Live-streaming `reviews` list via `Query.StreamService` + 4-state rendering (`UiLoadingStatus`, `UiEmptyState`, `UiNotAvailable`, `UiErrorLine`), `data-selectable` on read-only review content, Elanor-tokenized `UiCard` / `UiBadge`, and `PiLinks`.
 5. **`RunArchitectureReviewAction` (`GitHubPrActions` cross-plugin registry)**:
    - Effect UI mounted inside `igouss.github`'s React Pull Requests header, sharing `PiChord` holds, calling `TriggerReview`, triggering `onRefreshPr` via `onEmit`, and opening review sessions via `PiLinks`.
    - Automatic state reset on `pr.key` change with zero `useEffect`, and unique mount `key` safety.
