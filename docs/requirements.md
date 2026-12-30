@@ -1,274 +1,267 @@
-# Requirements & Technical Specification: `pi-roam-effect-ui`
+# Requirements & Technical Specification: `pi-roam-effect-ui` (`igouss.effect-ui`)
 
-**Status:** Draft specification for implementation in a dedicated session
+**Status:** Living specification for implementation in a dedicated session
 **Companion document:** [Research Findings — Effect UI & Pi Roam Integration](research-findings.md)
 
 ---
 
 ## 1. Purpose & Vision
 
-Build a reusable, idiomatic **Effect 4.2 + Effect UI (`effect/ui`, `effect/ui/html`, `effect/ui/kit`)** integration library for custom Pi Roam plugins.
+Build **`igouss.effect-ui`**, a **Shared Runtime Pi Roam Plugin** and idiomatic **Effect 4.2 + Effect UI (`effect/ui`, `effect/ui/html`, `effect/ui/kit`)** integration platform for custom Pi Roam plugins.
 
-With this library, plugin authors write **zero React application logic**—no `useState`, `useEffect`, `useRef`, `useMemo`, `useCallback`, `useHeld`, or `useAction`. Every plugin screen, form, settings panel, rail section, and cross-plugin action is implemented as pure Effect UI (`Model`, `Message`, `update`, `Query.StreamService`, `Command.Service`, `Subscription`, `Html.component`, `effect/ui/kit`) and integrates seamlessly into Pi Roam's UI, theme, navigation, hot-reload, error reporting, and plugin registries.
+With this platform:
+- **`igouss.effect-ui`** is installed once on Pi Roam (just like `igouss.webhooks`) and bundles `effect/*`, `effect/ui`, `effect/ui/html`, curated `effect/ui/kit` primitives, Elanor-tokenized `theme.css`, and the Chord/Pi Roam bridge **exactly once** (~250–270 KB gz total, cached by `/sw.js`).
+- **Consumer plugins** (`igouss.pr-arch-review`, `igouss.github`, `igouss.webhooks`, `igouss.arbiter`, etc.) declare `"requires": ["igouss.effect-ui"]`, import only the tiny type-only `igouss-effect-ui/contract.web` (~1 KB gz), keep their own web bundles to **~2–10 KB gz**, and write **zero React application logic**—no `useState`, `useEffect`, `useRef`, `useMemo`, `useCallback`, `useHeld`, or `useAction`.
 
 ### Goals
+- **Zero bundle duplication across plugins**: One copy of `effect/ui`, curated `effect/ui/kit`, and `theme.css` per page regardless of how many `igouss.*` plugins use Effect UI.
 - **Idiomatic Effect first**: Explicit typed errors (`Schema.TaggedErrorClass`), explicit dependencies (`Context.Service` / `Layer`), pure `update` state machines, declarative `Query.StreamService` live sync, and cancellable `Command.Service` RPCs.
+- **Cross-plugin shared sync & zero generation leaks**: Two-tier runtime scoping—one shared `PiChord` wire-hold cache & `AtomRegistry` across plugins, with isolated per-consumer `Query.Cache` / `Scope` lifecycles that garbage-collect cleanly on hot-reload (`RemountAtApplies`).
 - **Native Pi Roam integration**: Works inside every Pi Roam UI extension point (`thingPage`, `workspaceView`, `appView`, `settings`, `status`, `make`, `sidePart`, `requestForm`, `CodingRailSections`, and custom registries like `GitHubPrActions`).
 - **Bidirectional interop**: Supports embedding Pi Roam React components (`<HostedView>`, `<Settings>`, `<TextEditor>`, `<CodeText>`, `<Markdown>`, and third-party contributed React actions) inside Effect UI layouts via `createPortal`.
 - **Single source of truth for schemas**: Bridge `@earendil-works/pi-schema` contracts from `contract.ts` into `effect/Schema` without duplicating DTO definitions.
 - **Native visual parity**: Style `effect/ui/kit` primitives with Pi Roam's 491 `--semantic-*` Elanor design tokens in static CSP-compliant CSS.
-- **Agent- and test-first**: Fast headless tests using `effect/ui/testing` (`Story`, `Scene`, `TestQuery`) and `effect/ui/html/testing` (`HtmlScene`) without launching React or a browser, plus real Chord build & browser verification.
+- **Agent- and test-first**: Fast headless tests using `effect/ui/testing` (`Story`, `Scene`, `TestQuery`) and `effect/ui/html/testing` (`HtmlScene`) via `createTestEffectUi()` without launching React or a browser, plus real Chord `buildFacet` & browser verification.
 
 ### Non-Goals
 - Replacing Pi Roam's core shell (`pi.chrome`, `pi.coding`, `pi.transcript`) or forking `@earendil-works/pi-roam`.
-- Building a separate standalone web server outside Pi Roam's plugin system (though the Effect UI components built with this library will naturally remain surface-portable if a standalone web/native/TUI shell is ever added later).
+- Building a separate standalone web server outside Pi Roam's plugin system (though Effect UI components written as `(eui) => ...` factories remain naturally surface-portable if a standalone web/native/TUI shell is ever added later).
 - Requiring React component wrappers for internal UI composition inside a plugin.
 
 ---
 
-## 2. Repository & Package Layout
+## 2. Repository & Plugin Package Layout
 
-Recommended layout for `pi-roam-effect-ui`:
+`pi-roam-effect-ui` is itself a valid **Pi Roam plugin repository** (`igouss.effect-ui`) whose `package.json` also exports the lightweight `./contract.web` contract and `./testing` harness for consumer plugins:
 
 ```text
 pi-roam-effect-ui/
-├── package.json                  # Workspace/library package + devDeps (@earendil-works/pi-roam, effect@^4.2.3)
+├── plugin.json                   # Pi Roam plugin manifest ("name": "igouss.effect-ui")
+├── plugin.ts                     # export const effectUiPlugin = plugin("igouss.effect-ui")
+├── package.json                  # Exports "./contract.web", "./testing"; deps: { "effect": "^4.2.3" }
 ├── tsconfig.json                 # Extends @earendil-works/pi-roam/tsconfig.plugin.json
 ├── biome.json                    # Extends @earendil-works/pi-roam/biome.plugin.json + bans "effect" barrel
+├── contract.web.tsx              # TINY consumer entry (~1 KB runtime): EffectUi types, EffectUiPlatform registry token, <EffectIsland />, typed view factories (ZERO runtime effect imports!)
+├── web.tsx                       # Pi Roam web facet: bundles effect/ui ONCE, serves EffectUiPlatform registry, registers pageHold lifecycle, imports kit/theme.css
+├── messages.ts                   # Plugin translations (fallback/error messages)
 ├── src/
-│   ├── index.ts                  # Public barrel (all Effect-side + React adapter exports)
+│   ├── platform.ts               # Builds the live EffectUi runtime namespace + shared page-wide PiChord / AtomRegistry / PiI18n / PiMessageLog
 │   ├── schema.ts                 # fromPiSchema() bridge (@earendil-works/pi-schema -> effect/Schema)
-│   ├── errors.ts                 # Typed ChordFailure tagged errors (Denied, Ended, Refused, Unavailable, Failed)
-│   ├── chord.ts                  # PiChord service (ref-counted holds, followMembers, keep, AbortSignal)
-│   ├── query.ts                  # defineChordHoldQuery, defineThingQuery, defineWorkspaceQuery, defineThingsListQuery, ...
-│   ├── command.ts                # defineChordCommand (tick-gated RPCs, keep, cancellation, optimistic patches)
+│   ├── errors.ts                 # Typed ChordFailure tagged errors (Unavailable, Failed, Refused, InvalidParams)
+│   ├── chord.ts                  # Shared PiChord service (ref-counted raw JSON holds, followMembers, 30s linger, keep, AbortSignal, reloadState drain)
+│   ├── query.ts                  # defineChordHoldQuery, defineThingQuery, WorkspaceQuery, ThingsListQuery, ManagedThingsListQuery, SelectionListQuery, LocateQuery, TargetNamesQuery, MeQuery, PublicBaseQuery
+│   ├── command.ts                # defineChordCommand (tick-gated RPCs, keep, fiber cancellation -> AbortSignal, optimistic patches)
 │   ├── services/
 │   │   ├── host.ts               # PiHost service (raw Chord Host<PiRoamPrincipal>)
-│   │   ├── links.ts              # PiLinks service + navigation Commands (open, replace, href)
+│   │   ├── links.ts              # PiLinks service + navigation Commands (OpenLink, ReplaceLink, href)
 │   │   ├── route.ts              # PiRoute service + ViewRoute<P> Commands & Atom
-│   │   ├── slots.ts              # PiSlots service + slotAtom() wrapping slotOf()
+│   │   ├── slots.ts              # PiSlots service + pageSlotAtom() wrapping slotOf()
 │   │   ├── i18n.ts               # PiI18n service + language Atom wrapping followActiveLanguage()
 │   │   ├── environment.ts        # PiViewport (narrow viewport) & PiPaneVisibility (usePaneShown) Atoms
 │   │   └── logging.ts            # PiMessageLog layer -> Pi Roam reportError / reportWarning + dev ring buffer
-│   ├── runtime.ts                # Per-plugin shared PluginRuntime (ManagedRuntime + reloadState disposal)
-│   ├── react/
-│   │   ├── island.tsx            # Core <EffectIsland /> adapter (Scope, BrowserHost.mountEffect, setProps, portals)
-│   │   ├── portal.ts             # ReactSlot Mount.make() + PortalRegistry service for Effect UI -> React embedding
-│   │   └── views.tsx             # Typed factories: effectView, effectThingView, effectSettingsView, effectMakeForm, effectStatusView, effectAppView, effectSidePart
+│   ├── portal.ts                 # ReactSlot Mount.make() + PortalRegistry service for Effect UI -> React embedding
 │   ├── kit/
-│   │   ├── theme.css             # Static CSP-safe Elanor-tokenized styles for effect/ui/kit primitives
-│   │   └── primitives.ts         # Thin styled helpers over effect/ui/kit (Button, Input, Field, Checkbox, Switch, Dialog, Drawer, Select, Stack, Card, ErrorBanner, StatusBadge)
+│   │   ├── curated.ts            # Curated subset of effect/ui/kit re-exports (~15-20 primitives to keep bundle ~260 KB gz)
+│   │   ├── theme.css             # Static CSP-safe Elanor-tokenized styles (loaded ONCE by web.tsx)
+│   │   └── primitives.ts         # Styled helpers: UiButton, UiField, UiTextInput, UiTextArea, UiCheckbox, UiSwitch, UiSelect, UiStack, UiRow, UiCard, UiBadge, UiDialog, UiDrawer, UiPopover, UiMenu, UiErrorLine, UiNotAvailable, UiEmptyState
 │   └── testing/
-│       ├── index.ts              # Test helpers & mock layers
+│       ├── index.ts              # createTestEffectUi(), makeTestPiLayer()
 │       ├── mock-chord.ts         # In-memory PiChord + controlled stream/grant/failure test doubles
 │       └── mock-services.ts      # Test layers for PiLinks, PiSlots, PiI18n, PiRoute, PiViewport
 ├── examples/
-│   └── smoke-plugin/             # Minimal valid Pi Roam plugin exercising buildFacet, CSP, hot-reload, portals
+│   └── smoke-consumer/           # Minimal consumer plugin proving ~2-10 KB gz bundle, zero runtime effect import, CSP, portals, hot-reload
 └── test/
     ├── schema.test.ts
     ├── chord.test.ts
     ├── query-command.test.ts
     ├── runtime-reload.test.ts
-    ├── island.test.tsx           # Component / DOM / portal / key-isolation tests
-    └── bundler.test.ts           # Runs Chord's actual buildFacet() to guarantee 0 bundler errors
+    ├── island.test.tsx           # Component / DOM / portal / key-isolation / StrictMode tests
+    └── bundler.test.ts           # Runs Chord's buildFacet() on BOTH igouss.effect-ui AND smoke-consumer (asserting 0 errors & consumer bundle < 20 KB gz!)
 ```
 
 ---
 
 ## 3. Functional Requirements
 
-### FR-1: Per-Plugin Shared Effect Runtime (`PluginRuntime`)
-- **FR-1.1**: Provide `createPluginRuntime(options)` that creates a **single shared `ManagedRuntime` per `(Plugin, Host)`** (cached via `WeakMap<Host, PluginRuntime>`), so all mounted islands within the same plugin share one:
-  - `Query.Cache` (`Query.layer()`) — preserves 30s `idleTimeToLive` linger across tab switches, split panes, and Back navigation.
-  - `AtomRegistry` (`AtomRegistry.layer`) — shares `PageSlot`, `PiI18n`, and plugin atoms across islands.
-  - `PiChord` reference manager — deduplicates live Chord references across views and commands.
-  - `PiMessageLog` error reporter.
-  - Optional plugin-supplied `Layer`s (shared domain services, `Query.StreamService` layers, `Command.Service` layers).
-- **FR-1.2**: Subscribe to Chord's `reloadState(host)`. When a plugin apply settles (generation ends), dispose the retired `PluginRuntime` cleanly so no references, timers, or closures from the old plugin generation leak.
-- **FR-1.3**: Support registering a tiny optional Pi Roam `pageHold` hook (or lazy init on first island mount) so page-wide plugin services can start on the first wave if desired.
+### FR-1: Shared Runtime Plugin (`igouss.effect-ui`) & Two-Tier Lifecycle
+- **FR-1.1 (Single Runtime Registry)**:
+  - `contract.web.tsx` defines `EffectUiPlatform = effectUiPlugin.registry<EffectUiPlatformApi, EffectUiPlatformApi | undefined>("platform", { version: 1 })`.
+  - `contract.web.tsx` MUST contain **zero runtime imports** of `"effect"` or `"effect/*"` (strictly `import type` only), so consumer plugins importing `igouss-effect-ui/contract.web` never bundle `effect`.
+  - `web.tsx` calls `host.serve(EffectUiPlatform, { compose: (table) => table[0]?.value })` and contributes the `EffectUiPlatformApi` containing:
+    - Effect core & UI namespaces (`Effect`, `Layer`, `Schema`, `Scope`, `Stream`, `Option`, `Cause`, `Duration`, `Ui`, `Html`, `Kit`, `UiSchema`, `Query`, `Command`, `Subscription`, `UiAtom`, `Mount`, `BrowserHost`)
+    - Pi Roam bridge helpers (`fromPiSchema`, `defineChordHoldQuery`, `defineThingQuery`, `defineChordCommand`, standard things-layer queries, `pageSlotAtom`, `ReactSlot`, `UiPrimitives`)
+    - Internal mount engine (`mountIsland(options)`) used by `<EffectIsland />`.
+- **FR-1.2 (Shared Page-Wide Tier via `pageHold`)**:
+  - `web.tsx` registers one `pageHold(self, EffectUiHostLifecycle)` component.
+  - Creates **one shared `LiveHostTier`** per Chord `Host` (cached in a `WeakMap<Host, LiveHostTier>`), holding:
+    - One shared **`PiChord`** service (raw JSON holds only—**never** storing consumer plugin closures or consumer Schemas)
+    - One shared **`AtomRegistry`** (for `PageSlot`s and `PiI18n`)
+    - One shared **`PiI18n`** active-language follower
+    - One shared **`PiMessageLog`** error reporter
+  - Subscribes to `reloadState(host)` to drain lingering `PiChord` references on every plugin apply (matching Pi Roam's `HeldStore`), and disposes cleanly in `pageHold`'s `useEffect` cleanup when `igouss.effect-ui` unloads or reloads.
+- **FR-1.3 (Per-Consumer / Per-Island Tier — Zero Generation Leaks)**:
+  - Consumer plugins write components as pure factory functions `(eui: EffectUi) => Component`.
+  - Factories are memoized in a `WeakMap<EffectUiPlatformApi, BuiltComponent>` (built once per platform generation, never per render; automatically garbage-collected when either the consumer plugin or `igouss.effect-ui` reloads).
+  - Consumer-specific `Query.Cache` and `Command.Service` layers live in a **per-consumer child runtime / island `Scope`** stacked on top of the shared `LiveHostTier` (`PiChord`, `AtomRegistry`, `PiI18n`). When a consumer plugin reloads via `RemountAtApplies`, its child `Query.Cache` and `Scope` dispose completely without leaking closures into `igouss.effect-ui`.
+- **FR-1.4 (Graceful Degradation)**:
+  - If `igouss.effect-ui` is disabled or still loading (`useRegistry(EffectUiPlatform) === undefined`), `<EffectIsland />` renders a clean non-crashing fallback (`null` while loading, or a concise message if the registry is unavailable).
 
-### FR-2: `PiChord` Service & Reference Lifecycle
+### FR-2: Shared `PiChord` Service & Reference Lifecycle
 - **FR-2.1**: Expose `PiChord` as an Effect `Context.Service` wrapping Chord's `Host<PiRoamPrincipal>`.
-- **FR-2.2**: Implement internal reference deduplication keyed by `(Contract, paramsKey)` with:
+- **FR-2.2**: Implement cross-plugin reference deduplication keyed by `(contract.name, contract.version, paramsKey)` (note: keying by contract name/version + params key allows two different plugins holding their own bundled copy of the same contract, e.g. `PrArchReviewer` or `ThingsList`, to share a single `PiChord` entry!) with:
   - Reference counting across active watchers and in-flight calls.
+  - 30-second linger (`HELD_LINGER_MS = 30_000`, cap `256`, or `0` for `linger: false` contracts) drained on `reloadState(host)`.
   - Dynamic `followMembers(ref, members)` lease merging when multiple watchers follow different member sets of the same object.
-  - `keep(ref)` semantics: an in-flight RPC increments the reference count until it settles, ensuring navigating away mid-mutation never drops or aborts a deliberate save unless the Effect fiber itself is explicitly interrupted.
-- **FR-2.3**: Map Chord's `RefState` (`loading`, `live`, `failed`, `ended`) and `ChordError` codes into a discriminated union of typed `Schema.TaggedErrorClass` errors:
-  - `ChordUnavailableError` (`forbidden`, `forbidden/revoked`, `not_found`, `released/ended`, with optional human-readable `why`)
+  - `keep(ref)` semantics: an in-flight RPC increments the reference count until it settles, ensuring navigating away mid-mutation never drops a deliberate save unless the Effect fiber itself is explicitly interrupted.
+- **FR-2.3**: Map Chord's `RefState` (`loading`, `live`, `failed`, `ended`) and `ChordError` codes into typed `Schema.TaggedErrorClass` errors:
+  - `ChordUnavailableError` (`forbidden`, `forbidden/revoked`, `not_found`, `released/ended`, with optional `why`)
   - `ChordFailedError` (transient/broken/waiting failure with `code`, `reason`, `message`, `retryable`)
   - `ChordRefusedError` (method/action refusal returned to a caller)
   - `ChordInvalidParamsError` (contract schema refusal)
 - **FR-2.4**: Expose `retry(Contract, params)` to invoke `ref.retry()` on a failed reference.
-- **FR-2.5**: Support observing `ref.granted` changes and member `Watchable` updates in a single coherent stream without tearing down the underlying reference.
+- **FR-2.5**: Observe `ref.granted` changes and member `Watchable` updates in a single coherent stream without tearing down the underlying reference.
 
 ### FR-3: Reactive Reads via `Query.StreamService`
-- **FR-3.1**: Provide `defineChordHoldQuery(options)` that builds a typed `Query.StreamService` backed by `PiChord`:
+- **FR-3.1**: Provide `defineChordHoldQuery(options)` building a typed `Query.StreamService` backed by `PiChord`:
   - Emits **pure `Schema`-serializable snapshots**: `{ readonly data: ReadData, readonly can: Record<TickName, boolean> }` (never live JS closures).
-  - Defaults `idleTimeToLive` to `"30 seconds"` (configurable, with `0` for `linger: false` contracts like presence).
+  - Defaults `idleTimeToLive` to `"30 seconds"` (configurable; `0` for `linger: false` contracts).
   - Supports `prefetch(args)` for pre-holding on `pointerdown`.
-  - Signals `reconnecting` when the underlying `RefState` transitions from `live` back to `loading` so watchers preserve the last rendered value with `waiting: true`.
-  - Fails the stream with `ChordUnavailableError` / `ChordFailedError` when denied, revoked, ended, or broken.
-- **FR-3.2**: Provide ergonomic built-in query factories for Pi Roam's standard things-layer contracts (using exports from `@earendil-works/pi-roam/v1`):
-  - `defineThingQuery(Kind, { name, read, schema })` -> holds `Kind.contract` with `paramsOf(workspace, thing)`
-  - `WorkspaceQuery` -> holds `Workspace`
-  - `ThingsListQuery` -> holds `ThingsList` (supports optional `kind` and `from` filters)
-  - `ManagedThingsListQuery` -> holds `ManagedThingsList`
-  - `SelectionListQuery` -> holds `SelectionList`
-  - `LocateQuery`, `TargetNamesQuery`, `MeQuery`, `PublicBaseQuery`
-- **FR-3.3**: Support **1-Wave `thingPage` Handoff**: for views/status lines where Pi Roam's `thingPage` already declares `read: [...]` for 1-wave loading, provide a typed helper that extracts pure `{ data, can }` snapshots from `held` at the thin React boundary (satisfying Pi Roam's read-tracker) and passes them into the Effect UI component via props (or seeds the query entry) with zero extra network waves.
+  - Signals `reconnecting` when `RefState` transitions from `live` back to `loading` so watchers preserve the last rendered value with `waiting: true`.
+  - Fails with `ChordUnavailableError` / `ChordFailedError` when denied, revoked, ended, or broken.
+- **FR-3.2**: Provide built-in query factories for Pi Roam's standard things-layer contracts (from `@earendil-works/pi-roam/v1`):
+  - `defineThingQuery(Kind, { name, read, schema })` -> `Kind.contract` with `paramsOf(workspace, thing)`
+  - `WorkspaceQuery`, `ThingsListQuery`, `ManagedThingsListQuery`, `SelectionListQuery`, `LocateQuery`, `TargetNamesQuery`, `MeQuery`, `PublicBaseQuery`
+- **FR-3.3 (1-Wave `thingPage` Handoff)**: For views/status lines where Pi Roam's `thingPage` declares `read: [...]` for 1-wave loading, extract pure `{ data, can }` snapshots from `held` once at the thin React boundary (satisfying Pi Roam's read-tracker) and pass them into the Effect UI component via props (or seed `Query.Cache`) with zero extra round-trips.
 
 ### FR-4: Typed Mutations via `Command.Service`
 - **FR-4.1**: Provide `defineChordCommand(options)` wrapping `Command.Service`:
-  - Acquires/keeps the target Chord reference via `PiChord`, checks the required tick via `withTicks` (only inside the `PiChord` service implementation, keeping plugin components pure), and invokes the method.
+  - Acquires/keeps the target Chord reference via `PiChord`, checks the required tick via `withTicks` (encapsulated inside `PiChord`), and invokes the method.
   - Bridges Effect fiber interruption into an `AbortController` passed to Chord via `withAbortSignal(BACKGROUND_CONTEXT, controller.signal)`.
   - Catches `isChordError` refusals and fails with typed `ChordRefusedError` / `ChordUnavailableError` (or custom domain errors via a mapper).
   - Supports Effect UI's native `optimistic` (`MyHoldQuery.patch(args, fn)`) and `invalidates` options.
-- **FR-4.2**: Support both single-flight ("busy-guarded", equivalent to `action.run`) and overlapping/latest-wins ("switchMap" / fiber-interrupting, equivalent to `action.overlap` + abort) command patterns cleanly via Effect concurrency primitives or model state.
+- **FR-4.2**: Support both single-flight (busy-guarded, equivalent to `action.run`) and overlapping/latest-wins (fiber-interrupting, equivalent to `action.overlap` + abort) command patterns cleanly.
 
 ### FR-5: Schema Interoperability (`@earendil-works/pi-schema` ↔ `effect/Schema`)
 - **FR-5.1**: Provide `fromPiSchema<S extends PiSchema>(piSchema: S, options?: { identifier?: string })` returning an `effect/Schema` codec typed as `Static<S>`:
-  - Uses `compile(piSchema)` for runtime validation.
-  - Uses `pi-schema`'s `equal` for structural equivalence (ensuring `Query.Cache` and `Mount` diffing work accurately).
+  - Uses `compile(piSchema)` for runtime validation and `pi-schema`'s `equal` for structural equivalence.
   - Encodes/decodes as JSON pass-through so `MessageLog`, DevTools, and `Story` tests serialize Chord values cleanly.
-- **FR-5.2**: Provide `fromPiSchemaStruct` or helper types for deriving `args` / `success` fields directly from `contract.ts` definitions.
+- **FR-5.2**: Provide helper constructors for deriving `args` / `success` schemas directly from `contract.ts` definitions.
 
 ### FR-6: Pi Roam Platform Services (`PiLinks`, `PiRoute`, `PiSlots`, `PiI18n`, `PiViewport`, `PiPaneVisibility`)
-- **FR-6.1 (`PiLinks`)**: Wraps Pi Roam's `Links` (`useLinks()`).
-  - Pure `href(target, to?)` for rendering standard `<a href>` tags (intercepted automatically by Pi Roam's `followLinks` and respecting `LinkBase`).
-  - Silent `Command`s `OpenLink` (`links.open`) and `ReplaceLink` (`links.replace`).
-- **FR-6.2 (`PiRoute`)**: Per-island service wrapping `ViewRoute<P>` (when mounted in a routed view/app/sidePart).
-  - Exposes current `value` reactively (via `UiAtom` or prop) and `GoRoute` / `ReplaceRoute` `Command`s.
-  - Must **never** mount Effect UI's `BrowserRouter` inside a Pi Roam island.
-- **FR-6.3 (`PiSlots`)**: Wraps Pi Roam's `slotOf(host, PageSlot, part)`.
-  - Provide `pageSlotAtom(slot, part)` turning any Pi Roam `PageSlot<T>` into a writable `UiAtom` (including `ready` status for stored slots awaiting `Me`), so Effect UI components seamlessly share persisted state with React views and survive plugin hot-reload.
-- **FR-6.4 (`PiI18n`)**: Wraps Chord's `followActiveLanguage(host)` and `renderMessage`.
-  - Exposes a reactive `UiAtom` of the active `Language` / translator `t(key, ...args)` for any plugin `defineMessages` catalog—zero dependency on React's `useMessages`.
-- **FR-6.5 (`PiViewport` & `PiPaneVisibility`)**:
-  - Reactive `UiAtom<boolean>`s bridged from `useNarrowViewport()` (desktop vs phone layout) and `usePaneShown()` (for `keepMounted: true` views so hidden panes pause active side effects).
+- **FR-6.1 (`PiLinks`)**: Wraps `useLinks()`—pure `href(target, to?)` for `<a href>` (intercepted by `followLinks` + respecting `LinkBase`) and silent `OpenLink` / `ReplaceLink` `Command`s.
+- **FR-6.2 (`PiRoute`)**: Per-island service wrapping `ViewRoute<P>`—reactive `value` + `GoRoute` / `ReplaceRoute` `Command`s. Must **never** mount `BrowserRouter` inside an island.
+- **FR-6.3 (`PiSlots`)**: Wraps `slotOf(host, PageSlot, part)` via `pageSlotAtom(slot, part)` (including `ready` for stored slots awaiting `Me`), enabling live state sharing with both Effect UI and React views across reloads.
+- **FR-6.4 (`PiI18n`)**: Wraps `followActiveLanguage(host)` and `renderMessage` into a reactive `UiAtom` translator for any `defineMessages` catalog.
+- **FR-6.5 (`PiViewport` & `PiPaneVisibility`)**: Reactive `UiAtom<boolean>`s bridged from `useNarrowViewport()` and `usePaneShown()`.
 
-### FR-7: Thin React Mount Adapters
-- **FR-7.1 (`<EffectIsland />` & `effectView`)**:
-  - Mounts an Effect UI `Html.component` into a container `<div>` using `BrowserHost.mountEffect(component, props, el, { head: false, key, onEmit, fallback })` inside a child `Scope` forked from the plugin's shared `PluginRuntime`.
-  - Generates a guaranteed-unique `key` via React `useId()` (optionally combined with a caller-supplied `keyPrefix` / domain ID) to prevent accessibility ID collisions across repeated mounts.
-  - Calls `root.setProps(nextProps)` on prop updates **without** remounting the Effect UI tree.
-  - Stores volatile React callback props (`onEmit`, `onState`, `links`, `route`) in stable refs so parent re-renders never cause unnecessary unmount/remount cycles.
-  - Closes the child `Scope` in `useEffect` cleanup (handling unmount, target switch, React StrictMode double-mount, and `RemountAtApplies`).
+### FR-7: Thin React Mount Adapters (`contract.web.tsx`)
+- **FR-7.1 (`<EffectIsland />`)**:
+  - Reads `EffectUiPlatform` via `useRegistry(EffectUiPlatform)` and mounts the consumer's component into a `<div>` via `BrowserHost.mountEffect(component, props, el, { head: false, key, onEmit, fallback })` inside a child `Scope`.
+  - Always generates a distinct `key` via React `useId()` (optionally suffixed with a domain ID) to prevent accessibility ID collisions across repeated mounts.
+  - Updates props via `root.setProps(nextProps)` **without** remounting.
+  - Keeps volatile React callbacks (`onEmit`, `onState`, `links`, `route`) in stable refs so parent re-renders never trigger unmount/remount.
+  - Closes the child `Scope` in `useEffect` cleanup (cleanly handling unmount, target switches, React StrictMode, and `RemountAtApplies`).
 - **FR-7.2 (Typed Pi Roam View Factories)**:
-  - `effectThingView(runtime, component, options?)` -> returns `ComponentType<ThingViewProps<K, R, P>>`
-  - `effectSettingsView(runtime, component, options?)` -> returns `ComponentType<ThingSettingsProps<K, R>>` (forwards `readOnly` & `kept`)
-  - `effectStatusView(runtime, component, options?)` -> returns `ComponentType<ThingViewProps<K, R>>` (defaults to 1-wave handoff, inline display wrapper)
-  - `effectMakeForm(runtime, component, options?)` -> returns `ComponentType<MakeProps<Input>>` (bridges `onEmit` -> `onState`)
-  - `effectWorkspaceView(runtime, component, options?)` -> returns `ComponentType<WorkspaceViewProps<R, P>>`
-  - `effectAppView(runtime, component, options?)` -> returns `ComponentType<AppProps<R>>` (supports `onEmit` for `useChrome(visible)` and `TitleBarTitle`)
-  - `effectSidePart(runtime, component, options?)` -> returns `ComponentType<SidePartProps<V>>` (bridges `usePaneShown()`)
-  - `effectView(runtime, component, options?)` -> generic factory for `requestForm`, `CodingRailSections`, `HomeParts`, `PiSettings`, and custom registries like `GitHubPrActions`.
+  - `effectThingView`, `effectSettingsView`, `effectStatusView`, `effectMakeForm`, `effectWorkspaceView`, `effectAppView`, `effectSidePart`, and generic `effectView` (for `requestForm`, `CodingRailSections`, `HomeParts`, `PiSettings`, `GitHubPrActions`, etc.).
 - **FR-7.3 (Declarative Chrome & ⌘K Hooks)**:
-  - Optional wrapper config allowing an Effect UI root to emit `TitleBarTitle` (`{ title, subtitle?, icon? }`), `useChrome(visible)`, or register `useCommand` (⌘K) bindings that dispatch typed `Message`s into `root.send(msg)`.
+  - Optional wrapper config allowing an Effect UI root to emit `TitleBarTitle`, `useChrome(visible)`, or register `useCommand` (⌘K) bindings that dispatch typed `Message`s via `root.send(msg)`.
 
 ### FR-8: Bidirectional React Portal Slot (`ReactSlot`)
-- **FR-8.1**: Provide a `PortalRegistry` service managed by `<EffectIsland />` and a `ReactSlot` Effect UI `Mount.make` definition.
-- **FR-8.2**: Inside an Effect UI view, placing `h.div.onMount(ReactSlot({ id, render }))` (or keyed by a registered React renderer map passed to the island) causes `<EffectIsland />` to call `createPortal(node, el)` into that exact DOM element, preserving all React ancestor contexts (`HostProvider`, `ViewHostProvider`, `MarkdownEnginesProvider`, `CodeTokenizerContext`, `CommandScope`).
-- **FR-8.3**: Removing the element from the Effect UI view cleanly removes the portal from React state on `Mount` scope finalization.
-- **FR-8.4**: Must support rendering:
-  - Contributed plugin registries (e.g. iterating over `useRegistry(GitHubPrActions)` inside an Effect UI `GitHubPullRequestsScreen`).
-  - Pi Roam's `<HostedView>`, `<Settings>`, `<AddThing>`, `<TextEditor>`, `<CodeText>`, `<Markdown>`.
+- **FR-8.1**: Provide `PortalRegistry` (managed by `<EffectIsland />`) and `ReactSlot` (`Mount.make`).
+- **FR-8.2**: Placing `h.div.onMount(ReactSlot({ id }))` inside an Effect UI view portals the mapped React node via `createPortal(node, el)` into that DOM node, preserving all React ancestor contexts (`HostProvider`, `ViewHostProvider`, `MarkdownEnginesProvider`, `CodeTokenizerContext`, `CommandScope`).
+- **FR-8.3**: Removing the element from the Effect UI view cleanly removes the portal on `Mount` finalization.
+- **FR-8.4**: Supports embedding contributed registries (`GitHubPrActions`) and Pi Roam base components (`<HostedView>`, `<Settings>`, `<AddThing>`, `<TextEditor>`, `<CodeText>`, `<Markdown>`).
 
 ### FR-9: Observability & Error Reporting
-- **FR-9.1**: Provide `PiMessageLogLayer` (implementing Effect UI's `MessageLog`) that intercepts `Failed` and `LayerFailed` entries, formats the `Cause` cleanly, and invokes Pi Roam's `reportError(what, error)` (from `@earendil-works/pi-roam/v1`).
-- **FR-9.2**: Provide a default styled `fallback` renderer for `BrowserHost.mountEffect` showing a clear error card (matching Pi Roam's `ErrorLine` styling) with optional retry/reset action.
-- **FR-9.3**: Support an optional dev-mode `MessageLog.makeMemory({ capacity })` fanout exposed on a debug handle for inspecting recent messages/model diffs during development and agent debugging.
+- **FR-9.1**: `PiMessageLogLayer` intercepts `Failed` and `LayerFailed` entries, formats the `Cause`, and calls Pi Roam's `reportError(what, error)`.
+- **FR-9.2**: Default styled `fallback` renderer matching Pi Roam's `ErrorLine` styling.
+- **FR-9.3**: Optional dev-mode `MessageLog.makeMemory({ capacity })` fanout for debugging messages/model state.
 
-### FR-10: Styling & `effect/ui/kit` Elanor Theme
-- **FR-10.1**: Ship a static `theme.css` (zero inline `<style>`, 100% `style-src 'self'` CSP-compliant) styling `effect/ui/kit` primitives using Pi Roam's `--semantic-*` tokens (`--semantic-color-*`, `--semantic-dimension-*`, `--semantic-typography-*`, `--semantic-font-family-ui`).
-- **FR-10.2**: Provide lightweight, composable, type-safe wrapper helpers in `src/kit/primitives.ts` for common Pi Roam UI patterns:
-  - `UiButton` (primary / secondary / ghost / danger / pending spinner state)
-  - `UiField`, `UiTextInput`, `UiTextArea`, `UiCheckbox`, `UiSwitch`, `UiSelect`
-  - `UiStack`, `UiRow`, `UiCard`, `UiBadge`, `UiSeparator`
-  - `UiDialog`, `UiConfirmDialog`, `UiDrawer`, `UiPopover`, `UiMenu` (top-layer native `<dialog>` & `popover`, with `{ preventDefault: true }` on `Escape` / navigation keys so Pi Roam's global key dispatcher doesn't double-handle)
-  - `UiErrorLine`, `UiNotAvailable`, `UiEmptyState` (matching Pi Roam's four hold states: `loading`, `unavailable`, `failed`, `ready`)
-- **FR-10.3**: Automatically follow Pi Roam's light/dark theme and responsive desktop/phone widths with zero JS theme wiring.
+### FR-10: Styling & Curated `effect/ui/kit` Elanor Theme
+- **FR-10.1**: `igouss.effect-ui/web.tsx` loads **one** static, CSP-compliant `theme.css` styling `effect/ui/kit` primitives using Pi Roam's 491 `--semantic-*` Elanor tokens (automatic light/dark mode, zero inline `<style>` tags).
+- **FR-10.2**: Curate ~15–20 core `effect/ui/kit` primitives first (`Button`, `Input`, `Checkbox`, `Switch`, `Select`, `Combobox`, `Field`, `Fieldset`, `Form`, `Dialog`, `AlertDialog`, `Drawer`, `Popover`, `Menu`, `ContextMenu`, `Tooltip`, `Tabs`, `Accordion`, `Collapsible`, `ScrollArea`, `Separator`) to keep the single shared runtime plugin around ~250–270 KB gz, expanding on demand.
+- **FR-10.3**: Provide styled helpers (`UiButton`, `UiField`, `UiTextInput`, `UiTextArea`, `UiCheckbox`, `UiSwitch`, `UiSelect`, `UiStack`, `UiRow`, `UiCard`, `UiBadge`, `UiDialog`, `UiDrawer`, `UiPopover`, `UiMenu`, `UiErrorLine`, `UiNotAvailable`, `UiEmptyState`) with `{ preventDefault: true }` on handled navigation/dismissal keys so Pi Roam's `key-dispatch.ts` does not double-handle them.
 
-### FR-11: Testing Harness
-- **FR-11.1**: Provide `src/testing` exports:
-  - `makeTestPiChord()`: controllable in-memory `PiChord` test double allowing tests to push state snapshots, change granted ticks mid-session, simulate `reconnecting` / `unavailable` / `failed` transitions, and assert RPC calls & cancellations.
-  - `makeTestPiLayer()`: composes mock `PiChord`, `PiLinks` (recording `open`/`replace` calls), `PiSlots` (in-memory slot store), `PiI18n` (English catalog), `PiViewport`, and `Query.layer()`.
-- **FR-11.2**: Document and test 3 testing tiers:
-  1. **Headless logic tests** (`Story` / `TestQuery` + `TestClock`): zero DOM, instant execution, deterministic concurrency & race testing.
-  2. **HTML component tests** (`HtmlScene` / `HtmlLocator`): DOM assertions, ARIA checks, form & keyboard interactions without React.
-  3. **Pi Roam integration & bundler tests**: `buildFacet` verification + React `<EffectIsland />` mount/unmount/portal/reload tests under `@earendil-works/pi-roam/v1/testing/register`.
+### FR-11: Testing Harness (`igouss-effect-ui/testing`)
+- **FR-11.1**: Export `createTestEffectUi()`, `makeTestPiChord()`, and `makeTestPiLayer()` so consumer plugins can test `makeXxxView(testEui)` directly in `npm test` with zero React and zero browser.
+- **FR-11.2**: Support all 3 testing tiers:
+  1. **Headless logic tests** (`Story` / `TestQuery` + `TestClock`)
+  2. **HTML component tests** (`HtmlScene` / `HtmlLocator`)
+  3. **Pi Roam integration & bundler tests** (`buildFacet` on both `igouss.effect-ui` and `examples/smoke-consumer`, plus React `<EffectIsland />` mount/unmount/portal/reload tests under `@earendil-works/pi-roam/v1/testing/register`).
 
 ---
 
 ## 4. Non-Functional Requirements
 
-- **NFR-1 (Chord Bundler Compliance)**: Every file in `pi-roam-effect-ui` and consumer plugins MUST use Effect subpath imports (`effect/Effect`, `effect/Layer`, `effect/Schema`, `effect/Scope`, `effect/Stream`, `effect/ui`, `effect/ui/html`, `effect/ui/kit`) and NEVER import from `"effect"` or `"effect/ConfigProvider"`. Verified by an automated test running Chord's `buildFacet` and enforced by a Biome `noRestrictedImports` rule.
-- **NFR-2 (CSP Compliance)**: Zero runtime `<style>` injection, zero `eval`/`new Function`, zero inline event handlers. Must pass under Pi Roam's `style-src 'self'` CSP with zero browser console CSP errors.
-- **NFR-3 (TypeScript & Biome Plugin Kit Compliance)**: Must pass `tsc --noEmit` with `@earendil-works/pi-roam/tsconfig.plugin.json` (`strict`, `verbatimModuleSyntax`, `erasableSyntaxOnly`), `biome check`, and `pi-roam plugin check`.
-- **NFR-4 (Zero Leaks Across Hot Reload & Navigation)**: Closing an island's `Scope` or firing `reloadState` must release 100% of Chord references, DOM listeners, timers, portals, and Effect fibers (verified in `runtime-reload.test.ts`).
-- **NFR-5 (StrictMode Resilience)**: Must handle React 19 StrictMode's mount -> unmount -> remount dev cycle cleanly without double-holding references or losing cached `Query.StreamService` data.
-- **NFR-6 (Accessibility & Unique IDs)**: All interactive primitives must come from `effect/ui/kit` (or typed ARIA attributes in `effect/ui/html`), and multiple simultaneous mounts of the same component must never collide on generated element IDs.
+- **NFR-1 (Chord Bundler Compliance & Size Budget)**:
+  - Inside `igouss.effect-ui`: strictly Effect subpath imports (`effect/Effect`, `effect/Layer`, etc.); never `"effect"` or `"effect/ConfigProvider"`. Enforced by Biome `noRestrictedImports` + automated `buildFacet` test.
+  - Inside consumer plugins: `contract.web.tsx` must pull **0 bytes of `effect`** into consumer bundles; verified by `test/bundler.test.ts` asserting `examples/smoke-consumer` web facet builds cleanly and stays **< 20 KB gz**.
+  - `igouss.effect-ui` shared web facet target: **< 280 KB gz** with curated kit.
+- **NFR-2 (CSP Compliance)**: Zero runtime `<style>` injection, zero `eval`/`new Function`, zero inline event handlers. Zero CSP errors under Pi Roam's `style-src 'self'`.
+- **NFR-3 (TypeScript & Biome Plugin Kit Compliance)**: Passes `tsc --noEmit` with `@earendil-works/pi-roam/tsconfig.plugin.json` (`strict`, `verbatimModuleSyntax`, `erasableSyntaxOnly`), `biome check`, and `pi-roam plugin check`.
+- **NFR-4 (Zero Generation Leaks)**: Unmounting an island, reloading a consumer plugin, or reloading `igouss.effect-ui` releases 100% of Chord references, DOM listeners, timers, portals, and Effect fibers.
+- **NFR-5 (StrictMode Resilience)**: Handles React 19 StrictMode mount -> unmount -> remount cleanly without double-holding or losing cached data.
+- **NFR-6 (Accessibility & Unique IDs)**: Built on `effect/ui/kit` + typed ARIA; simultaneous mounts never collide on generated element IDs.
 
 ---
 
 ## 5. Acceptance Pilot: Migrating `igouss.pr-arch-review`
 
-To prove the library end-to-end on a real plugin (rather than only a toy counter), the acceptance milestone migrates **`igouss.pr-arch-review`** to `pi-roam-effect-ui`:
+To prove the Shared Runtime Plugin end-to-end on a real plugin, the acceptance milestone installs `igouss.effect-ui` on Pi Roam and migrates **`igouss.pr-arch-review`**:
 
-1. **`PolicyScreen` (`thingPage` view)**:
-   - Replace the 7 `useState` hooks + `useEffect` sync with a pure Effect UI `Model` separating server config (`Query.StreamService` or 1-wave handoff via `fromPiSchema(ArchPolicyConfig)`) from local dirty draft edits (so background updates never wipe in-progress edits!).
-   - Replace `action.run(...).then(() => setSaved(true))` with a typed `ConfigurePolicy` `Command.Service` that exhaustively matches success vs `ChordRefusedError` (fixing the existing false-"Saved" bug).
-2. **`ReviewerStatus` (`thingPage` status line)**:
-   - Demonstrates lightweight 1-wave handoff (`effectStatusView`) + live `PiI18n` formatting.
-3. **`ReviewerScreen` (`thingPage` view)**:
-   - Demonstrates live-streaming `reviews` list via `Query.StreamService` + Elanor-tokenized `UiCard` / `UiBadge` styling + `PiLinks`.
-4. **`RunArchitectureReviewAction` (`GitHubPrActions` cross-plugin registry)**:
-   - Demonstrates Effect UI mounted inside another plugin's React UI (`igouss.github`), holding `ThingsList` -> `PrArchReviewer` via Effect queries, firing `TriggerReview` `Command.Service`, calling `onRefreshPr` via `onEmit`, and opening the created review session via `PiLinks` `OpenLink` command.
-   - Demonstrates distinct mount `key` safety and automatic state reset on `pr.key` prop update without `useEffect`.
-5. **Verification**:
-   - `npm run check` (TypeScript + Biome + `pi-roam plugin check`) passes cleanly.
-   - Headless `Story` + `HtmlScene` tests cover all 4 components including error/refusal/readOnly states.
-   - Live Pi Roam Apply succeeds, UI renders with zero CSP/console errors, dark/light themes match native Elanor, and hot-reload (`pi-roam apply`) remounts cleanly with zero leaked holds.
+1. **Manifest & Bundle Verification**:
+   - `igouss.pr-arch-review/plugin.json` adds `"igouss.effect-ui"` to `"requires"`.
+   - `igouss.pr-arch-review` web facet builds to **< 15 KB gz** (zero bundled `effect` code).
+2. **`PolicyScreen` (`thingPage` view)**:
+   - Replaces 7 `useState` hooks + `useEffect` sync with a pure Effect UI `Model` separating server config (`fromPiSchema(ArchPolicyConfig)`) from local dirty draft edits.
+   - Replaces `action.run(...).then(() => setSaved(true))` with a typed `ConfigurePolicy` `Command.Service` that exhaustively handles success vs `ChordRefusedError` (fixing the false-"Saved" bug).
+3. **`ReviewerStatus` (`thingPage` status line)**:
+   - 1-wave handoff (`effectStatusView`) + live `PiI18n` formatting.
+4. **`ReviewerScreen` (`thingPage` view)**:
+   - Live-streaming `reviews` list via `Query.StreamService` + Elanor-tokenized `UiCard` / `UiBadge` + `PiLinks`.
+5. **`RunArchitectureReviewAction` (`GitHubPrActions` cross-plugin registry)**:
+   - Effect UI mounted inside `igouss.github`'s React Pull Requests header, sharing `PiChord` holds, calling `TriggerReview`, triggering `onRefreshPr` via `onEmit`, and opening review sessions via `PiLinks`.
+   - Automatic state reset on `pr.key` change with zero `useEffect`, and unique mount `key` safety.
+6. **Live Verification**:
+   - `npm run check`, headless `Story` + `HtmlScene` tests, and live Pi Roam Apply pass with zero CSP/console errors, matching light/dark Elanor themes, and clean hot-reload across both consumer-only apply and runtime-plugin apply.
 
 ---
 
 ## 6. Phased Implementation Plan
 
-### Phase 0 — Repo Bootstrap & Bundler Guardrails
-- Initialize `package.json`, `tsconfig.json`, `biome.json` (with `noRestrictedImports` banning `"effect"` barrel and `"effect/ConfigProvider"`).
-- Install `effect@^4.2.3` and peer/dev `@earendil-works/pi-roam`.
-- Add `test/bundler.test.ts` running Chord's `buildFacet` on a minimal `examples/smoke-plugin` web facet to lock in bundler compatibility from day 1.
+### Phase 0 — Plugin Repo Bootstrap & Bundler Guardrails
+- Scaffold `igouss.effect-ui` (`plugin.json`, `plugin.ts`, `package.json`, `tsconfig.json`, `biome.json` with `noRestrictedImports`, `contract.web.tsx`, `web.tsx`).
+- Add `examples/smoke-consumer/` and `test/bundler.test.ts` verifying Chord `buildFacet` on both `igouss.effect-ui` and `smoke-consumer` (asserting 0 errors and consumer bundle < 20 KB gz).
 
 ### Phase 1 — Core Effect ↔ Chord Bridge
-- Implement `errors.ts`, `schema.ts` (`fromPiSchema`), `chord.ts` (`PiChord` service with ref counting, `followMembers`, `keep`, `AbortSignal`, `granted` tracking).
-- Implement `query.ts` (`defineChordHoldQuery` + standard Pi Roam things-layer queries) and `command.ts` (`defineChordCommand`).
-- Unit test with `makeTestPiChord()` and `TestClock` (linger expiry, reconnect preservation, fiber interruption -> abort, optimistic patch confirmation & rollback).
+- Implement `errors.ts`, `schema.ts` (`fromPiSchema`), `chord.ts` (shared `PiChord` keyed by `(contract.name, contract.version, paramsKey)` with 30s linger, `followMembers`, `keep`, `AbortSignal`, `reloadState` drain).
+- Implement `query.ts` (`defineChordHoldQuery` + things-layer queries) and `command.ts` (`defineChordCommand`).
+- Unit test with `makeTestPiChord()` and `TestClock`.
 
-### Phase 2 — Platform Services & Shared Plugin Runtime
-- Implement `PiHost`, `PiLinks`, `PiRoute`, `PiSlots` (`pageSlotAtom`), `PiI18n` (`followActiveLanguage`), `PiViewport`, `PiPaneVisibility`, and `PiMessageLogLayer` (`reportError` bridge).
-- Implement `PluginRuntime` with `WeakMap<Host, PluginRuntime>` sharing and `reloadState(host)` teardown.
-- Unit test reload teardown and slot/i18n reactivity.
+### Phase 2 — Platform Services & Shared `pageHold` Lifecycle
+- Implement `PiHost`, `PiLinks`, `PiRoute`, `PiSlots` (`pageSlotAtom`), `PiI18n` (`followActiveLanguage`), `PiViewport`, `PiPaneVisibility`, `PiMessageLogLayer` (`reportError`).
+- Wire `EffectUiPlatform` registry + `pageHold` lifecycle in `web.tsx` with two-tier reload isolation.
+- Unit test consumer reload vs runtime reload teardown (verifying zero leaked holds/closures).
 
-### Phase 3 — React Adapters & Bidirectional `ReactSlot`
-- Implement `<EffectIsland />` (`BrowserHost.mountEffect` with `head: false`, `useId()` `key`, `setProps`, `onEmit`, `fallback`, StrictMode-safe `Scope` lifecycle).
+### Phase 3 — Consumer Contract Adapters (`contract.web.tsx`) & Bidirectional `ReactSlot`
+- Implement `<EffectIsland />` (`BrowserHost.mountEffect` with `head: false`, `useId()` `key`, `setProps`, `onEmit`, `fallback`, StrictMode-safe child `Scope`, graceful fallback if `igouss.effect-ui` is off).
 - Implement `PortalRegistry` + `ReactSlot` (`Mount.make` + `createPortal`).
-- Implement typed factories (`effectView`, `effectThingView`, `effectSettingsView`, `effectStatusView`, `effectMakeForm`, `effectWorkspaceView`, `effectAppView`, `effectSidePart`).
-- Test multi-mount ID isolation, prop updates without remount, portal context preservation, and unmount cleanup.
+- Implement typed view factories (`effectView`, `effectThingView`, `effectSettingsView`, `effectStatusView`, `effectMakeForm`, `effectWorkspaceView`, `effectAppView`, `effectSidePart`).
 
-### Phase 4 — Elanor-Tokenized `effect/ui/kit` Styling
-- Author `src/kit/theme.css` mapping Pi Roam's `--semantic-*` tokens onto `effect/ui/kit` primitives.
-- Author `src/kit/primitives.ts` helpers and verify light/dark mode, focus rings, keyboard handling (`preventDefault: true`), and top-layer `<dialog>`/`popover` behavior under Pi Roam's CSP.
+### Phase 4 — Curated `effect/ui/kit` & Elanor Theme
+- Curate `src/kit/curated.ts`, author static CSP-safe `src/kit/theme.css` using `--semantic-*` tokens, and build `src/kit/primitives.ts` with `{ preventDefault: true }` key handling.
+- Verify light/dark themes, top-layer `<dialog>`/`popover`, and zero CSP violations in Chromium.
 
 ### Phase 5 — End-to-End Pilot (`igouss.pr-arch-review`)
-- Migrate `igouss.pr-arch-review` web UI to `pi-roam-effect-ui`.
-- Verify live in Pi Roam (Global Settings, Project Override, Review History, GitHub PR Detail Action, dark/light themes, plugin Apply hot-reload, error reporting in Plugins tab).
+- Install `igouss.effect-ui` on Pi Roam, migrate `igouss.pr-arch-review`, verify bundle sizes, tests, live UI, and hot-reload.
 
 ---
 
-## 7. Open Decisions to Confirm Before Implementation
+## 7. Open Decisions to Track
 
-1. **Distribution mechanism across `igouss.*` plugins**:
-   - Git repository URL (`github:igouss/pi-roam-effect-ui`) vs publishing an npm package (`@igouss/pi-roam-effect-ui`)? Note: Pi Roam's git-installed plugins (`igouss.github`, `igouss.webhooks`, `igouss.arbiter`, etc.) need a reachable git URL or npm package in their `package.json`, not a local `file:../` path.
-2. **Scope of `src/kit`**:
-   - Start minimal (the ~12 primitives needed for `igouss.pr-arch-review` and `igouss.github`) and grow organically per plugin, or build out a broader theme covering all 45+ `effect/ui/kit` components up front?
+1. **Contract versioning discipline for `igouss.effect-ui`**:
+   - Because `EffectUiPlatform` is a runtime registry consumed across plugins, bump its registry version only on breaking API changes; additive exports (`Kit` primitives, new helpers) stay backwards-compatible on `{ version: 1 }`.
+2. **Optional future Pi Roam upstream improvement**:
+   - If Earendil ever adds plugin-provided browser import maps or adds `effect/*` to `KINDS.web.hostPackages`, consumer plugins could optionally drop the `(eui) => ...` factory wrapper—while keeping all internal `Model`/`Message`/`update`/`Query`/`Command` logic identical.
 3. **Server/Worker Effect adoption**:
-   - Keep `server.ts` / `worker.ts` in plain TypeScript for now, or also include a small `src/server/` helper in `pi-roam-effect-ui` for running Effect services inside Chord server/worker facets later?
+   - Keep `server.ts` / `worker.ts` in plain TypeScript initially, or add an optional `src/server/` helper in a later phase for running Effect services inside Chord server/worker facets?
