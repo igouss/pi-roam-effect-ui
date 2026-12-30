@@ -68,3 +68,8 @@ Models a page's `DebugSinkHub` (`src/services/logging.ts`) and `igouss.effect-ui
 | `IslandMount` | Per-platform `StateRef<ReadonlyMap<object, LiveHostTier>>` (`platform.hostTierFor(host)`) + `StateRef<IslandHandleState>` per island + `PortalRegistry` (`src/platform.ts`, `src/portal.ts`, `plugins/effect-ui/contract.web.ts`) |
 | `DevToolsSession` | `thingValue` (`InspectorConfigValue`) + host-served `local` runtime object + `events.controlRequested` (`plugins/effect-ui-devtools/server.ts`) + `Ref<DebugSinkHubState>` (`src/services/logging.ts`) |
 | Consumer `DomainThing` | Durable `thingValue` (`domain-store`) + per-Thing `Semaphore(1)` coordinator inside `serveDomainThing` (`src/server/index.ts`) |
+
+## Related Documentation
+
+- [Architecture (v2 Zero-Cargo-Cult Design)](architecture.md)
+- [Pi Roam & Chord Integration Notes](pi-roam-integration-notes.md)
