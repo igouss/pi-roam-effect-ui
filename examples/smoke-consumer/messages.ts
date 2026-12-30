@@ -1,0 +1,31 @@
+import { smokeConsumerPlugin } from "./plugin.ts";
+
+export const messages = smokeConsumerPlugin.messages({
+	en: {
+		kindTitle: "Smoke Doc",
+		viewTitle: "Smoke View",
+		tickRead: "Read smoke doc",
+		tickEdit: "Edit smoke doc",
+		searchPlaceholder: "Filter notes...",
+		clearSearch: "Clear filter",
+		save: "Save",
+		resetDraft: "Reset draft",
+		refresh: "Refresh",
+		enabledLabel: "Enabled",
+		enabledDescription: "Controls whether this smoke document is active.",
+		titleLabel: "Title",
+		notesLabel: "Notes",
+		dirtyBadge: "Unsaved changes",
+		syncedBadge: "Synced",
+		liveSectionTitle: "Live Query",
+		loading: "Loading smoke doc...",
+		unavailable: "Smoke doc is unavailable.",
+		failed: "Could not load smoke doc.",
+		retry: "Retry",
+		empty: "No smoke doc details.",
+		statusOn: "Enabled",
+		statusOff: "Disabled",
+		readOnlyNotice: "Read-only view.",
+		refusedPrefix: "Refused:",
+	},
+});

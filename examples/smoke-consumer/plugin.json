@@ -1,0 +1,8 @@
+{
+	"name": "igouss.smoke-consumer",
+	"version": "0.1.0",
+	"title": "Smoke Consumer",
+	"description": "Pure-.ts full-stack @alchemy.run/domain + Effect UI reference consumer plugin with zero .tsx, zero React imports, typed rejections, and inline Elanor/PiUi portals.",
+	"icon": "bolt",
+	"requires": ["igouss.effect-ui"]
+}

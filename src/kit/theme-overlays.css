@@ -1,0 +1,491 @@
+/* Elanor-tokenized feedback, navigation, and overlay styles for `igouss.effect-ui`. */
+
+/* Separator */
+.eui-separator {
+	flex-shrink: 0;
+	background: var(--semantic-color-border-secondary);
+}
+
+.eui-separator[data-orientation="horizontal"] {
+	height: var(--semantic-dimension-border-width-default);
+	width: 100%;
+}
+
+.eui-separator[data-orientation="vertical"] {
+	width: var(--semantic-dimension-border-width-default);
+	align-self: stretch;
+}
+
+/* Badge & Notice */
+.eui-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-on-secondary-fill);
+	font: var(--semantic-typography-ui-tertiary);
+	white-space: nowrap;
+}
+
+.eui-badge[data-tone="info"] {
+	background: var(--semantic-color-background-fill-secondary-information);
+	color: var(--semantic-color-text-on-secondary-fill-information);
+}
+
+.eui-badge[data-tone="positive"] {
+	background: var(--semantic-color-background-fill-secondary-positive);
+	color: var(--semantic-color-text-on-secondary-fill-positive);
+}
+
+.eui-badge[data-tone="warning"] {
+	background: var(--semantic-color-background-fill-secondary-warning);
+	color: var(--semantic-color-text-on-secondary-fill-warning);
+}
+
+.eui-badge[data-tone="negative"] {
+	background: var(--semantic-color-background-fill-secondary-negative);
+	color: var(--semantic-color-text-on-secondary-fill-negative);
+}
+
+.eui-notice {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-information);
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-fill-secondary-information);
+	color: var(--semantic-color-text-on-secondary-fill-information);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-notice[data-tone="positive"] {
+	border-color: var(--semantic-color-border-positive);
+	background: var(--semantic-color-background-fill-secondary-positive);
+	color: var(--semantic-color-text-on-secondary-fill-positive);
+}
+
+.eui-notice[data-tone="warning"] {
+	border-color: var(--semantic-color-border-warning);
+	background: var(--semantic-color-background-fill-secondary-warning);
+	color: var(--semantic-color-text-on-secondary-fill-warning);
+}
+
+.eui-notice[data-tone="negative"] {
+	border-color: var(--semantic-color-border-negative);
+	background: var(--semantic-color-background-fill-secondary-negative);
+	color: var(--semantic-color-text-on-secondary-fill-negative);
+}
+
+.eui-notice-title {
+	font-weight: var(--semantic-font-weight-ui-emphasis);
+	min-width: var(--semantic-dimension-size-min-width-notice-title);
+}
+
+/* Status, Errors, Empty & Not Available */
+.eui-loading-status {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-loading-status[data-compact] {
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.eui-working-mark-slot {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 1em;
+	min-height: 1em;
+	line-height: 1;
+}
+
+.eui-working-mark-fallback {
+	display: inline-block;
+	width: 1em;
+	text-align: center;
+	font-family: var(--semantic-font-family-code);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.eui-working-mark-fallback::before {
+	content: "\280B";
+	animation: eui-braille-spin 0.8s steps(1, end) infinite;
+}
+
+@keyframes eui-braille-spin {
+	0% {
+		content: "\280B";
+	}
+	12.5% {
+		content: "\2819";
+	}
+	25% {
+		content: "\2839";
+	}
+	37.5% {
+		content: "\2838";
+	}
+	50% {
+		content: "\283C";
+	}
+	62.5% {
+		content: "\2834";
+	}
+	75% {
+		content: "\2826";
+	}
+	87.5% {
+		content: "\2827";
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.eui-working-mark-fallback::before {
+		animation: none;
+		content: "\280B";
+	}
+}
+
+.eui-error-line {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-negative);
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-fill-secondary-negative);
+	color: var(--semantic-color-text-on-secondary-fill-negative);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-error-line-detail {
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-code-secondary);
+}
+
+.eui-empty-state,
+.eui-not-available {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-xx-large);
+	text-align: center;
+	color: var(--semantic-color-text-secondary);
+}
+
+.eui-empty-state-title,
+.eui-not-available-title {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+}
+
+.eui-empty-state-description,
+.eui-not-available-description {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	max-width: var(--semantic-dimension-size-max-width-content-small);
+}
+
+/* Tabs */
+.eui-tabs-list {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	border-bottom: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.eui-tabs-list[data-orientation="vertical"] {
+	flex-direction: column;
+	align-items: stretch;
+	border-bottom: 0;
+	border-inline-end: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.eui-tab {
+	border: 0;
+	background: transparent;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-primary);
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	cursor: pointer;
+	border-bottom: var(--semantic-dimension-border-width-medium) solid transparent;
+	transition:
+		color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.eui-tab[data-selected] {
+	color: var(--semantic-color-text-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	border-bottom-color: var(--semantic-color-background-fill-selected);
+}
+
+.eui-tab[data-disabled] {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+.eui-tab-panel {
+	padding-block: var(--semantic-dimension-space-padding-medium);
+}
+
+/* Accordion & Collapsible */
+.eui-accordion-item {
+	border-bottom: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.eui-accordion-trigger,
+.eui-collapsible-trigger {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	border: 0;
+	background: transparent;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	cursor: pointer;
+	text-align: start;
+}
+
+.eui-accordion-panel,
+.eui-collapsible-panel {
+	overflow: hidden;
+	transition: opacity var(--semantic-transition-movement-disclosure);
+}
+
+.eui-accordion-panel[data-closed],
+.eui-collapsible-panel[data-closed] {
+	display: none;
+}
+
+/* ScrollArea */
+.eui-scroll-area {
+	position: relative;
+	overflow: hidden;
+}
+
+.eui-scroll-viewport {
+	overflow: auto;
+	max-height: 100%;
+	max-width: 100%;
+}
+
+/* Top-layer Dialog & Drawer */
+.eui-dialog,
+.eui-drawer {
+	padding: 0;
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-large);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	box-shadow: var(--semantic-shadow-popup);
+	max-height: calc(100dvh - 2 * var(--semantic-dimension-space-padding-x-large));
+	width: min(
+		var(--semantic-dimension-size-max-width-modal),
+		calc(100vw - 2 * var(--semantic-dimension-space-padding-x-large))
+	);
+	overflow: auto;
+	transition:
+		opacity var(--semantic-transition-fade),
+		transform var(--semantic-transition-movement-popup);
+}
+
+.eui-dialog[data-size="sm"] {
+	width: min(
+		var(--semantic-dimension-size-max-width-content-small),
+		calc(100vw - 2 * var(--semantic-dimension-space-padding-x-large))
+	);
+}
+
+.eui-dialog[data-size="lg"] {
+	width: min(
+		var(--semantic-dimension-size-max-width-content-large),
+		calc(100vw - 2 * var(--semantic-dimension-space-padding-x-large))
+	);
+}
+
+.eui-drawer {
+	margin: 0;
+	max-height: 100dvh;
+	height: 100dvh;
+	border-radius: 0;
+	width: min(var(--semantic-dimension-size-max-width-drawer), 100vw);
+	transition:
+		opacity var(--semantic-transition-fade),
+		transform var(--semantic-transition-movement-drawer);
+}
+
+.eui-drawer[data-side="right"] {
+	margin-inline-start: auto;
+}
+
+.eui-drawer[data-side="left"] {
+	margin-inline-end: auto;
+}
+
+.eui-drawer[data-side="bottom"] {
+	margin-top: auto;
+	width: 100vw;
+	height: auto;
+	max-height: 85dvh;
+	border-start-start-radius: var(--semantic-dimension-radius-large);
+	border-start-end-radius: var(--semantic-dimension-radius-large);
+}
+
+.eui-dialog::backdrop,
+.eui-drawer::backdrop,
+.eui-backdrop {
+	background: var(--semantic-color-background-backdrop);
+	backdrop-filter: blur(var(--semantic-dimension-blur-backdrop));
+	transition: opacity var(--semantic-transition-fade);
+}
+
+.eui-dialog-header,
+.eui-drawer-header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-large);
+	border-bottom: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.eui-dialog-title,
+.eui-drawer-title {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-6);
+}
+
+.eui-dialog-description,
+.eui-drawer-description {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-dialog-body,
+.eui-drawer-body {
+	padding: var(--semantic-dimension-space-padding-large);
+	overflow: auto;
+}
+
+.eui-dialog-footer,
+.eui-drawer-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-large);
+	border-top: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+/* Popover, Menu, Tooltip, Combobox, ContextMenu */
+.eui-popover,
+.eui-menu,
+.eui-select-popup,
+.eui-combobox-popup,
+.eui-context-menu {
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small);
+	min-width: var(--semantic-dimension-size-min-width-dropdown);
+	max-width: min(
+		var(--semantic-dimension-size-max-width-popover),
+		calc(100vw - var(--semantic-dimension-space-padding-x-large))
+	);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	box-shadow: var(--semantic-shadow-popup);
+	transition:
+		opacity var(--semantic-transition-fade),
+		transform var(--semantic-transition-movement-popup);
+}
+
+.eui-popover::backdrop,
+.eui-menu::backdrop {
+	background: transparent;
+}
+
+.eui-popover:is([data-starting-style], [data-ending-style]),
+.eui-menu:is([data-starting-style], [data-ending-style]),
+.eui-dialog:is([data-starting-style], [data-ending-style]),
+.eui-drawer:is([data-starting-style], [data-ending-style]) {
+	opacity: var(--semantic-number-opacity-hidden);
+	transform: scale(var(--semantic-number-scale-popup));
+}
+
+.eui-menu {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--semantic-dimension-space-padding-x-small);
+}
+
+.eui-menu-item,
+.eui-select-item,
+.eui-combobox-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	width: 100%;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	text-align: start;
+	cursor: pointer;
+}
+
+:is(.eui-menu-item, .eui-select-item, .eui-combobox-item):is(:hover, [data-highlighted]):not(:disabled):not(
+		[data-disabled]
+	) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.eui-menu-item[data-danger] {
+	color: var(--semantic-color-text-negative);
+}
+
+.eui-menu-item[data-danger]:is(:hover, [data-highlighted]):not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-ghost-negative-hover);
+}
+
+:is(.eui-menu-item, .eui-select-item, .eui-combobox-item):is(:disabled, [data-disabled]) {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+.eui-tooltip {
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-inverse);
+	color: var(--semantic-color-text-on-inverse-fill);
+	font: var(--semantic-typography-ui-tertiary);
+	box-shadow: var(--semantic-shadow-popup);
+}

@@ -1,18 +1,49 @@
 # pi-roam-effect-ui
 
-Shared runtime Pi Roam plugin (**`igouss.effect-ui`**) and idiomatic **Effect 4.2 + Effect UI** (`effect/ui`, `effect/ui/html`, `effect/ui/kit`) integration platform for authoring [Pi Roam](https://github.com/earendil-works/pi) plugins with zero React application logic and zero bundle duplication across consumer plugins.
+Full-stack **Effect 4.2 + `@alchemy.run/domain` + Effect UI** (`effect/ui`, `effect/ui/html`, `effect/ui/kit`) platform for authoring standalone [Pi Roam](https://github.com/earendil-works/pi) v1 plugins in pure **`.ts`** — with **zero React**, **zero `.tsx`**, **zero implicit state**, and **zero legacy ceremony**.
 
-> **Status:** Living research & technical specification. Implementation pending.
-
-## Architecture at a Glance
+## Architecture (v2)
 
 Single multi-plugin repository (`chord.plugins`: `plugins/effect-ui`, `plugins/effect-ui-devtools`) keeping `effect` and `@effect/ui-devtools` versions in strict lockstep:
 
-- **`igouss.effect-ui` (Shared Runtime Plugin, default: `on`, icon: `layers`)**: Installed once on Pi Roam. Bundles `effect/*`, `effect/ui`, `effect/ui/html`, curated `effect/ui/kit` primitives, Elanor-tokenized `theme.css`, and the Chord/Pi Roam bridge **once** (~250–270 KB gz total), serving it to consumer plugins via a Chord Web Registry (`EffectUiPlatform`) and managing shared page-wide holds via lazy `LiveHostTier` + `pageHold`.
-- **`igouss.effect-ui-devtools` (Companion DevTools Plugin, default: `off`, icon: `monitoring`)**: Toggleable live in Pi Roam's Plugins tab without restart. Plugs into `igouss.effect-ui`'s `EffectUiDebugSinks` registry to stream `MessageLog.Wire` frames over `/chord` to a server-side `@effect/ui-devtools/Inspector`, exposing native Pi Roam Code Mode agent tools and a CSP-safe inspector UI (zero DevTools weight when off).
-- **Consumer Plugins (`igouss.*`)**: Depend only on the tiny `igouss-effect-ui/contract.web` contract (~1 KB gz, type-only `effect/*` imports) and declare `"requires": ["igouss.effect-ui"]` in `plugin.json`. Consumer web facets stay **~2–10 KB gz** and share one `PiChord` wire-hold cache, one `AtomRegistry`, one `PiI18n` follower, and one stylesheet.
+- **Full-Stack `@alchemy.run/domain` + `effect/Schema` Single Source of Truth (`./domain`, `./server`, `./worker`, `./web`, `./testing`)**:
+  - `toPiSchema` compiles `effect/Schema` directly into Chord-normalized JSON Schema (closed struct args, `patternProperties` records, `anyOf` unions).
+  - `defineDomainThing` compiles `@alchemy.run/domain` Aggregates, Commands, typed Rejections (`Accepted | Rejected` wire union), Invariants, Events, and Views into a Pi Roam `ThingKind`.
+  - `serveDomainThing` executes commands in an Effect `ManagedRuntime` with per-Thing `Semaphore(1)` serialization, durable `thingValue` storage, and `ctx.abortSignal` -> `Fiber.interrupt` propagation.
+  - `domainThingTools` auto-derives strictly `kebab-case` agent tools from Views and Commands.
+  - `domainThingWeb` derives Effect UI `Query.StreamService`s and `Command.Service`s with typed `DomainRejected` failures.
+- **`igouss.effect-ui` (Slim Shared Host Tier, default: `on`, icon: `layers`)**:
+  - Publishes `EffectUiPlatform` (`version: 2`) on a Chord Web Registry, owning only the genuinely page-wide singletons: `LiveHostTier` (`PiChord` with 1-wave `pinHydrated` hydration, `AtomRegistry`, `PiI18n`, `PiSlots`, `DebugSinkHub`, static Elanor-tokenized `theme.css`, and `mountIsland`).
+  - Consumer plugins import `effect/*` and `effect/ui/*` directly at top level — no `defineEffectFeature((eui) => ...)` closure and no curated namespace bags.
+  - Dynamic inline `PortalRegistry` (`Elanor.*`, `PiUi.*`, `defineReactPortal`, `defineReactStreamPortal`) mounts real host `@earendil-works/elanor-react` and Pi Roam widgets inside pure `.ts` Effect UI views with zero consumer `react` imports and zero string slot dictionaries.
+- **`igouss.effect-ui-devtools` (Event-Driven DevTools Plugin, default: `off`, icon: `monitoring`)**:
+  - Toggleable live in Pi Roam's Plugins tab without restart.
+  - Single-source `toPiSchema` contract (`EffectUiInspector`) with push-based Chord `events.controlRequested` (zero polling).
+  - Pure `.ts` Inspector UI registered via `registerThingPage`, CSP-safe `panel: false`, zero loopback ports, and 13 `kebab-case` agent tools.
+- **`examples/smoke-consumer` (`igouss.smoke-consumer`)**:
+  - Complete 5-file pure-`.ts` reference plugin (`domain.ts`, `contract.ts`, `server.ts`, `worker.ts`, `web.ts`) wired end-to-end with zero `.tsx` files.
+
+## Package Exports
+
+- `igouss-effect-ui/domain` — Chord-CJS-safe `@alchemy.run/domain/*` building blocks, `CurrentThingCall`, `defineDomainThing`, `foldDomainEvents`, `executeDomainCommand`, `toPiSchema`
+- `igouss-effect-ui/server` — `serveDomainThing`, `runChordEffect`
+- `igouss-effect-ui/worker` — `domainThingTools`, `domainThingToolVerbs`
+- `igouss-effect-ui/web` — `domainThingWeb`, `registerThingPage`, `registerWorkspaceView`, `registerAppView`, `effectComponentView`, `Elanor`, `PiUi`, `Ui`, `matchQueryResult`, `defineReactPortal`, `defineReactStreamPortal`, `mountReactComponent`
+- `igouss-effect-ui/testing` — `makeDomainTestHarness`, `makeDomainWebTestLayer`, `makeTestPiLayer`, `makeTestPiChord`, `HtmlScene`, `HtmlLocator`, `Scene`, `Story`, `TestQuery`
+- `igouss-effect-ui/devtools/contract` — `EffectUiInspector` contract and schemas
+
+## Local Validation
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+```
 
 ## Documentation
 
+- [igouss.effect-ui README](plugins/effect-ui/README.md)
+- [igouss.effect-ui-devtools README](plugins/effect-ui-devtools/README.md)
+- [Domain Model (`@alchemy.run/domain`)](docs/domain-model.md)
 - [Research Findings — Effect UI & Pi Roam Integration](docs/research-findings.md)
 - [Requirements & Technical Specification](docs/requirements.md)

@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import * as Effect from "effect/Effect";
+import type * as BrowserHost from "effect/ui/html/BrowserHost";
+import { createInspectorBackend } from "../plugins/effect-ui-devtools/server.ts";
+import { DEVTOOLS_TOOL_VERBS } from "../plugins/effect-ui-devtools/worker.ts";
+import { createDebugSinkHub } from "../src/services/logging.ts";
+
+function makeFakeRoot(session: string, path: string): BrowserHost.Controllable {
+	return {
+		session,
+		path,
+		pause: () => Effect.die("unused"),
+		resume: Effect.void,
+		instance: () => undefined,
+	};
+}
+
+describe("DebugSinkHub explicit state", () => {
+	it("retroactively binds mounted roots on attach and cleanly unregisters on detach", () => {
+		const hub = createDebugSinkHub();
+		let registered = 0;
+		let unregistered = 0;
+
+		hub.controllables.register(makeFakeRoot("s1", "/Root[a]"));
+		assert.equal(hub.mountedRootCount(), 1);
+
+		const detach = hub.attach({
+			id: "devtools",
+			controllables: {
+				register: () => {
+					registered += 1;
+					return () => {
+						unregistered += 1;
+					};
+				},
+			},
+		});
+		assert.equal(registered, 1);
+		assert.equal(unregistered, 0);
+		assert.deepEqual(hub.attachedSinkIds(), ["devtools"]);
+
+		detach();
+		assert.equal(unregistered, 1);
+		assert.deepEqual(hub.attachedSinkIds(), []);
+		hub.dispose();
+	});
+});
+
+describe("InspectorBackend & worker tool conventions", () => {
+	it("registers all 13 tools with strictly kebab-case verbs", () => {
+		assert.equal(DEVTOOLS_TOOL_VERBS.length, 13);
+		for (const verb of DEVTOOLS_TOOL_VERBS) {
+			assert.match(verb, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+		}
+	});
+
+	it("ingests monotonic Wire frames, preserves redacted placeholders, and gates dispatch", async () => {
+		const backend = createInspectorBackend({ controlTimeoutMs: 500 });
+
+		const ingested = backend.ingestWireBatch({
+			session: "sess-1",
+			app: "smoke",
+			batch: [
+				{
+					_tag: "Mounted",
+					session: "sess-1",
+					seq: 1,
+					at: 1000,
+					instance: 1,
+					path: "/SmokeDocScreen",
+					component: "SmokeDocScreen",
+					props: { workspace: "ws-1" },
+					model: { secret: { "~redacted": true }, filter: "" },
+					commands: [],
+				},
+				{
+					_tag: "Update",
+					session: "sess-1",
+					seq: 2,
+					at: 1010,
+					instance: 1,
+					path: "/SmokeDocScreen",
+					component: "SmokeDocScreen",
+					props: { workspace: "ws-1" },
+					model: { secret: { "~redacted": true }, filter: "abc" },
+					message: { _tag: "FilterChanged", query: "abc" },
+					source: { _tag: "View" },
+					commands: [],
+				},
+				// Duplicate seq must be ignored!
+				{
+					_tag: "Update",
+					session: "sess-1",
+					seq: 2,
+					at: 1011,
+					instance: 1,
+					path: "/SmokeDocScreen",
+					component: "SmokeDocScreen",
+					props: { workspace: "ws-1" },
+					model: { secret: { "~redacted": true }, filter: "dup" },
+					message: { _tag: "FilterChanged", query: "dup" },
+					source: { _tag: "View" },
+					commands: [],
+				},
+			],
+		});
+		assert.deepEqual(ingested, { acceptedCount: 2, lastIngestedSeq: 2 });
+
+		const entry = backend.getEntry({ session: "sess-1", seq: 2 }) as {
+			readonly model: { readonly secret: unknown; readonly filter: string };
+		};
+		assert.deepEqual(entry.model.secret, { "~redacted": true });
+		assert.equal(entry.model.filter, "abc");
+
+		// Dispatch refused by default.
+		await assert.rejects(() =>
+			backend.requestControl({
+				session: "sess-1",
+				kind: "dispatch",
+				instance: 1,
+				messages: [],
+			}),
+		);
+
+		// Enable dispatch & connect session, then round-trip an event-driven control push (zero polling!).
+		backend.configure({ dispatchAllowed: true });
+		backend.reportSessionMeta({ session: "sess-1", connected: true, webMcpRegistered: true });
+		const pushed: Array<{ readonly id: string; readonly kind: string }> = [];
+		const stopSub = backend.subscribeControlRequests((req) => {
+			pushed.push({ id: req.id, kind: req.kind });
+			backend.replyControlResult({ id: req.id, ok: true, result: { paused: true } });
+		});
+		const outcome = await backend.requestControl({
+			session: "sess-1",
+			kind: "show-entry",
+			seq: 2,
+		});
+		stopSub();
+		assert.equal(pushed.length, 1);
+		assert.equal(pushed[0]?.kind, "show-entry");
+		assert.deepEqual(outcome, { paused: true });
+		assert.equal(backend.snapshot().pausedAtSeq, 2);
+
+		// Incoming Update frame omitting `commands` and `source` is normalized cleanly.
+		const normalized = backend.ingestWireBatch({
+			session: "sess-1",
+			app: "smoke",
+			batch: [
+				{
+					_tag: "Update",
+					session: "sess-1",
+					seq: 3,
+					at: 1015,
+					instance: 1,
+					path: "/SmokeDocScreen",
+					component: "SmokeDocScreen",
+					props: { workspace: "ws-1" },
+					model: { secret: { "~redacted": true }, filter: "norm" },
+					message: { _tag: "FilterChanged", query: "norm" },
+				},
+			],
+		});
+		assert.deepEqual(normalized, { acceptedCount: 1, lastIngestedSeq: 3 });
+
+		// Recording disabled rejects new frames.
+		backend.configure({ recordingEnabled: false });
+		assert.throws(() =>
+			backend.ingestWireBatch({
+				session: "sess-1",
+				batch: [{ _tag: "Update", session: "sess-1", seq: 4, at: 1020, instance: 1, path: "/", component: "A" }],
+			}),
+		);
+
+		backend.dispose();
+	});
+
+	it("isolates state across two separate createInspectorBackend instances", () => {
+		const a = createInspectorBackend();
+		const b = createInspectorBackend();
+		a.configure({ streamingEnabled: true, dispatchAllowed: true });
+		assert.equal(a.snapshot().config.streamingEnabled, true);
+		assert.equal(b.snapshot().config.streamingEnabled, false);
+		assert.equal(b.snapshot().config.dispatchAllowed, false);
+		a.dispose();
+		b.dispose();
+	});
+});

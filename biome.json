@@ -1,0 +1,34 @@
+{
+	"root": true,
+	"extends": ["@earendil-works/pi-roam/biome.plugin.json"],
+	"linter": {
+		"rules": {
+			"style": {
+				"noRestrictedImports": {
+					"level": "error",
+					"options": {
+						"paths": {
+							"effect": "Import Effect subpaths (e.g. \"effect/Effect\", \"effect/Layer\", \"effect/Schema\") instead of the root \"effect\" barrel, which pulls in ConfigProvider's import.meta and fails Chord's esbuild check.",
+							"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets: it uses import.meta and fails Chord's esbuild check.",
+							"effect/ui/kit": "Import direct subpaths (e.g. \"effect/ui/kit/Button\") instead of the \"effect/ui/kit\" barrel.",
+							"@alchemy.run/domain": "Import Chord-safe subpaths via \"igouss-effect-ui/domain\" (or @alchemy.run/domain/<Block>) instead of the root barrel, which pulls in ConfigProvider's import.meta.",
+							"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in Chord facets: it pulls in alchemy/Output -> effect/ConfigProvider import.meta."
+						}
+					}
+				}
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["domain/**/*.ts", "test/**/*.ts"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": "off"
+					}
+				}
+			}
+		}
+	]
+}

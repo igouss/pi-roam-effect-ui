@@ -1,0 +1,10 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "igouss.effect-ui-devtools",
+	"version": "0.1.0",
+	"title": "Effect UI DevTools",
+	"description": "CSP-safe Effect UI inspector, WebMCP tool bridge, and native Pi Roam agent inspection tools backed by @effect/ui-devtools.",
+	"icon": "monitoring",
+	"default": "off",
+	"requires": ["igouss.effect-ui"]
+}

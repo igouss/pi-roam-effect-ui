@@ -1,0 +1,549 @@
+/* Static, CSP-compliant Elanor theme for igouss.effect-ui.
+ * References only verified --semantic-* tokens from @earendil-works/design-tokens/dist/pi/tokens.css,
+ * automatically honoring prefers-color-scheme and [data-color-scheme="dark" | "light"].
+ */
+
+/* Read-only content selection (FR-10.1): mouse selection (incl. Safari) and Cmd+A */
+[data-selectable] {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+/* Preserve original colours of embedded images and documents */
+:where(.eui-root, .eui-card, .eui-dialog, .eui-drawer, .eui-popover) :is(img, picture, video, canvas, iframe) {
+	color-scheme: normal;
+	filter: none;
+}
+
+/* Base typography & box sizing */
+:where(.eui-root, .eui-dialog, .eui-drawer, .eui-popover, .eui-menu) {
+	box-sizing: border-box;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+}
+
+:where(.eui-root, .eui-dialog, .eui-drawer, .eui-popover, .eui-menu) *,
+:where(.eui-root, .eui-dialog, .eui-drawer, .eui-popover, .eui-menu) *::before,
+:where(.eui-root, .eui-dialog, .eui-drawer, .eui-popover, .eui-menu) *::after {
+	box-sizing: border-box;
+}
+
+/* Focus rings */
+:is(
+		.eui-btn,
+		.eui-icon-btn,
+		.eui-input,
+		.eui-textarea,
+		.eui-select,
+		.eui-search-input,
+		.eui-switch,
+		.eui-checkbox,
+		.eui-pick-row,
+		.eui-menu-item,
+		.eui-tab,
+		.eui-accordion-trigger,
+		.eui-collapsible-trigger
+	):focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-small);
+	box-shadow: 0 0 0 var(--semantic-dimension-border-width-focus-halo) var(--semantic-color-focus-halo);
+}
+
+:is(.eui-input, .eui-textarea, .eui-select, .eui-search-input)[aria-invalid="true"]:focus-visible {
+	outline-color: var(--semantic-color-focus-ring-negative);
+	box-shadow: 0 0 0 var(--semantic-dimension-border-width-focus-halo) var(--semantic-color-focus-halo-negative);
+}
+
+/* Layout helpers */
+.eui-stack {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.eui-stack[data-gap="xs"] {
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.eui-stack[data-gap="md"] {
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.eui-stack[data-gap="lg"] {
+	gap: var(--semantic-dimension-space-gap-large);
+}
+
+.eui-row {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-width: 0;
+}
+
+.eui-row[data-gap="xs"] {
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.eui-row[data-gap="md"] {
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.eui-row[data-gap="lg"] {
+	gap: var(--semantic-dimension-space-gap-large);
+}
+
+.eui-row[data-wrap] {
+	flex-wrap: wrap;
+}
+
+.eui-row[data-align="start"] {
+	align-items: flex-start;
+}
+
+.eui-row[data-align="end"] {
+	align-items: flex-end;
+}
+
+.eui-row[data-align="stretch"] {
+	align-items: stretch;
+}
+
+.eui-row[data-justify="between"] {
+	justify-content: space-between;
+}
+
+.eui-row[data-justify="end"] {
+	justify-content: flex-end;
+}
+
+.eui-row[data-justify="center"] {
+	justify-content: center;
+}
+
+/* Buttons */
+.eui-btn,
+.eui-icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--semantic-dimension-space-control-gap-small);
+	border: var(--semantic-dimension-border-width-default) solid transparent;
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-on-secondary-fill);
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	padding-block: var(--semantic-dimension-space-control-padding-block-small);
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-medium);
+	cursor: pointer;
+	white-space: nowrap;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback),
+		color var(--semantic-transition-feedback),
+		transform var(--semantic-transition-movement-press);
+}
+
+.eui-btn:hover:not(:disabled):not([data-disabled]),
+.eui-icon-btn:hover:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-secondary-hover);
+}
+
+.eui-btn:active:not(:disabled):not([data-disabled]),
+.eui-icon-btn:active:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-secondary-active);
+	transform: translateY(var(--semantic-dimension-travel-press));
+}
+
+.eui-btn[data-hierarchy="primary"],
+.eui-icon-btn[data-hierarchy="primary"] {
+	background: var(--semantic-color-background-fill-primary);
+	color: var(--semantic-color-text-on-primary-fill);
+}
+
+.eui-btn[data-hierarchy="primary"]:hover:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="primary"]:hover:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-primary-hover);
+}
+
+.eui-btn[data-hierarchy="primary"]:active:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="primary"]:active:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-primary-active);
+}
+
+.eui-btn[data-hierarchy="secondary"],
+.eui-icon-btn[data-hierarchy="secondary"] {
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-on-secondary-fill);
+	border-color: var(--semantic-color-border-edge);
+}
+
+.eui-btn[data-hierarchy="ghost"],
+.eui-icon-btn[data-hierarchy="ghost"] {
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	color: var(--semantic-color-text-primary);
+}
+
+.eui-btn[data-hierarchy="ghost"]:hover:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="ghost"]:hover:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.eui-btn[data-hierarchy="ghost"]:active:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="ghost"]:active:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.eui-btn[data-hierarchy="danger"],
+.eui-icon-btn[data-hierarchy="danger"] {
+	background: var(--semantic-color-background-fill-primary-negative);
+	color: var(--semantic-color-text-on-primary-fill);
+}
+
+.eui-btn[data-hierarchy="danger"]:hover:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="danger"]:hover:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-primary-negative-hover);
+}
+
+.eui-btn[data-hierarchy="danger"]:active:not(:disabled):not([data-disabled]),
+.eui-icon-btn[data-hierarchy="danger"]:active:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-fill-primary-negative-active);
+}
+
+.eui-btn[data-size="sm"] {
+	font: var(--semantic-typography-ui-secondary);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-small);
+}
+
+.eui-btn[data-size="lg"] {
+	padding-block: var(--semantic-dimension-space-control-padding-block-medium);
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-large);
+}
+
+.eui-icon-btn {
+	padding: var(--semantic-dimension-space-padding-x-small);
+	min-width: var(--semantic-dimension-size-medium);
+	min-height: var(--semantic-dimension-size-medium);
+}
+
+.eui-icon-btn[data-size="sm"] {
+	padding: var(--semantic-dimension-space-padding-xx-small);
+	min-width: var(--semantic-dimension-size-small);
+	min-height: var(--semantic-dimension-size-small);
+}
+
+.eui-icon-btn[data-size="lg"] {
+	min-width: var(--semantic-dimension-size-large);
+	min-height: var(--semantic-dimension-size-large);
+}
+
+:is(.eui-btn, .eui-icon-btn):is(:disabled, [data-disabled]) {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+.eui-btn[data-pending],
+.eui-icon-btn[data-pending] {
+	cursor: progress;
+}
+
+/* Inputs, Textarea, Select, Search */
+.eui-input,
+.eui-textarea,
+.eui-select,
+.eui-search-input {
+	width: 100%;
+	min-width: 0;
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	padding-block: var(--semantic-dimension-space-control-padding-block-small);
+	padding-inline: var(--semantic-dimension-space-control-padding-inline-small);
+	transition:
+		border-color var(--semantic-transition-feedback),
+		background-color var(--semantic-transition-feedback);
+}
+
+.eui-textarea {
+	resize: vertical;
+	min-height: var(--semantic-dimension-size-x-large);
+}
+
+:is(.eui-input, .eui-textarea, .eui-select, .eui-search-input):is(:disabled, [data-disabled]) {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+:is(.eui-input, .eui-textarea, .eui-select, .eui-search-input)[aria-invalid="true"] {
+	border-color: var(--semantic-color-border-negative);
+}
+
+.eui-search {
+	position: relative;
+	display: flex;
+	align-items: center;
+	width: 100%;
+}
+
+.eui-search-input {
+	padding-inline-end: var(--semantic-dimension-size-large);
+}
+
+.eui-search-clear {
+	position: absolute;
+	inset-inline-end: var(--semantic-dimension-space-padding-xx-small);
+}
+
+/* Field & Fieldset */
+.eui-field {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-width: 0;
+}
+
+.eui-field-label {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+}
+
+.eui-field-required {
+	color: var(--semantic-color-text-negative);
+	margin-inline-start: var(--semantic-dimension-space-padding-xx-small);
+}
+
+.eui-field-description {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-field-error {
+	color: var(--semantic-color-text-negative);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-fieldset {
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-default);
+	padding: var(--semantic-dimension-space-padding-medium);
+	margin: 0;
+}
+
+/* Switch & Checkbox */
+.eui-switch {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	width: var(--semantic-dimension-size-large);
+	height: var(--semantic-dimension-size-small);
+	padding: var(--semantic-dimension-space-padding-xx-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-switch);
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.eui-switch[data-checked] {
+	background: var(--semantic-color-background-switch-selected);
+}
+
+.eui-switch[data-disabled] {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+.eui-switch-thumb {
+	display: block;
+	width: var(--semantic-dimension-size-x-small);
+	height: var(--semantic-dimension-size-x-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-switch-knob);
+	transition: transform var(--semantic-transition-movement-indicator);
+}
+
+.eui-switch[data-checked] .eui-switch-thumb {
+	transform: translateX(var(--semantic-dimension-size-x-small));
+}
+
+.eui-checkbox {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	width: var(--semantic-dimension-size-inline-element);
+	height: var(--semantic-dimension-size-inline-element);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-primary);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-checkbox);
+	color: var(--semantic-color-icon-checkbox-indicator);
+	cursor: pointer;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.eui-checkbox:hover:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-checkbox-hover);
+}
+
+.eui-checkbox:active:not(:disabled):not([data-disabled]) {
+	background: var(--semantic-color-background-checkbox-active);
+}
+
+.eui-checkbox:is(:checked, [data-checked]) {
+	background: var(--semantic-color-background-checkbox-selected);
+	border-color: var(--semantic-color-background-checkbox-selected);
+}
+
+.eui-checkbox:is(:disabled, [data-disabled]) {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+/* Cards, Titles & RowList */
+.eui-card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-large);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-large);
+	background: var(--semantic-color-background-surface);
+	min-width: 0;
+}
+
+.eui-card[data-tone="muted"] {
+	background: var(--semantic-color-background-canvas);
+}
+
+.eui-title-row {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-width: 0;
+}
+
+.eui-title-row-text {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-width: 0;
+}
+
+.eui-title-row-heading {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-6);
+}
+
+.eui-title-row-description {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-row-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+}
+
+.eui-row-list {
+	display: flex;
+	flex-direction: column;
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-default);
+	background: var(--semantic-color-background-surface);
+	overflow: hidden;
+}
+
+.eui-row-list > :not(:first-child) {
+	border-top: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+
+.eui-check-row,
+.eui-switch-row,
+.eui-pick-row,
+.eui-value-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+	min-width: 0;
+	color: var(--semantic-color-text-primary);
+}
+
+.eui-check-row,
+.eui-switch-row,
+.eui-pick-row {
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.eui-pick-row {
+	width: 100%;
+	border: 0;
+	background: transparent;
+	text-align: start;
+	font: var(--semantic-typography-ui-primary);
+}
+
+:is(.eui-check-row, .eui-switch-row, .eui-pick-row):hover:not([data-disabled]):not(:disabled) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.eui-pick-row[data-selected] {
+	background: var(--semantic-color-background-fill-secondary-information);
+	color: var(--semantic-color-text-on-secondary-fill-information);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+:is(.eui-check-row, .eui-switch-row, .eui-pick-row)[data-disabled],
+.eui-pick-row:disabled {
+	opacity: var(--semantic-number-opacity-disabled);
+	cursor: not-allowed;
+}
+
+.eui-row-main {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-width: 0;
+	flex: 1;
+}
+
+.eui-row-label {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+}
+
+.eui-row-description {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.eui-row-value {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: end;
+}
+
+.eui-row-note {
+	margin: 0;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}

@@ -1,0 +1,61 @@
+{
+	"name": "igouss-effect-ui",
+	"version": "0.1.0",
+	"description": "Shared runtime Pi Roam plugin (igouss.effect-ui) and companion DevTools (igouss.effect-ui-devtools) for authoring Pi Roam plugins with Effect 4.2 and Effect UI.",
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/igouss/pi-roam-effect-ui.git"
+	},
+	"license": "MIT",
+	"type": "module",
+	"chord": {
+		"plugins": [
+			"plugins/effect-ui",
+			"plugins/effect-ui-devtools"
+		]
+	},
+	"exports": {
+		"./domain": "./src/domain/index.ts",
+		"./server": "./src/server/index.ts",
+		"./worker": "./src/worker/index.ts",
+		"./web": "./src/web/index.ts",
+		"./testing": "./src/testing/index.ts",
+		"./devtools/contract": "./plugins/effect-ui-devtools/contract.ts"
+	},
+	"engines": {
+		"node": ">=26.0.0"
+	},
+	"peerDependencies": {
+		"@alchemy.run/domain": "^2.0.0-beta.88",
+		"@earendil-works/pi-roam": "^1.12.0"
+	},
+	"peerDependenciesMeta": {
+		"@alchemy.run/domain": {
+			"optional": true
+		}
+	},
+	"dependencies": {
+		"@effect/ui-devtools": "4.2.3",
+		"effect": "4.2.3"
+	},
+	"devDependencies": {
+		"@alchemy.run/domain": "2.0.0-beta.88",
+		"@biomejs/biome": "2.3.5",
+		"@earendil-works/pi-roam": "1.12.0",
+		"@testing-library/dom": "10.4.2",
+		"@types/node": "22.19.19",
+		"jsdom": "31.0.1",
+		"typescript": "^7.1.2"
+	},
+	"scripts": {
+		"format": "biome check --write .",
+		"lint": "biome check --error-on-warnings .",
+		"typecheck": "tsc -p .",
+		"check:plugin": "pi-roam plugin check .",
+		"check": "npm run typecheck && npm run lint && npm run check:plugin",
+		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\""
+	}
+}

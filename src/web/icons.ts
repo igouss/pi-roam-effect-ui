@@ -1,0 +1,96 @@
+// Icon name registry mapping Pi Roam's semantic Material icon names to their
+// host-provided `@earendil-works/elanor-icons-react` components (zero bundle cost).
+
+import {
+	AddIcon,
+	AppsIcon,
+	ArchiveIcon,
+	AutoAwesomeIcon,
+	BoltIcon,
+	BuildIcon,
+	CheckIcon,
+	CloseIcon,
+	CodeIcon,
+	ComputerIcon,
+	DataObjectIcon,
+	DeleteIcon,
+	DescriptionIcon,
+	EditIcon,
+	ErrorIcon,
+	FolderIcon,
+	HistoryIcon,
+	HomeIcon,
+	InboxIcon,
+	InfoIcon,
+	KeyIcon,
+	LayersIcon,
+	LinkIcon,
+	LockIcon,
+	MemoryIcon,
+	MonitoringIcon,
+	PersonIcon,
+	PolicyIcon,
+	PublicIcon,
+	RefreshIcon,
+	RestartAltIcon,
+	SearchIcon,
+	SettingsIcon,
+	ShapesIcon,
+	SmartToyIcon,
+	StepsIcon,
+	TerminalIcon,
+	VisibilityIcon,
+	WarningIcon,
+} from "@earendil-works/pi-roam/v1/web";
+import type { ComponentType } from "react";
+
+export const PI_ICONS = {
+	add: AddIcon,
+	apps: AppsIcon,
+	archive: ArchiveIcon,
+	auto_awesome: AutoAwesomeIcon,
+	bolt: BoltIcon,
+	build: BuildIcon,
+	check: CheckIcon,
+	close: CloseIcon,
+	code: CodeIcon,
+	computer: ComputerIcon,
+	data_object: DataObjectIcon,
+	delete: DeleteIcon,
+	description: DescriptionIcon,
+	edit: EditIcon,
+	error: ErrorIcon,
+	folder: FolderIcon,
+	history: HistoryIcon,
+	home: HomeIcon,
+	inbox: InboxIcon,
+	info: InfoIcon,
+	key: KeyIcon,
+	layers: LayersIcon,
+	link: LinkIcon,
+	lock: LockIcon,
+	memory: MemoryIcon,
+	monitoring: MonitoringIcon,
+	person: PersonIcon,
+	policy: PolicyIcon,
+	public: PublicIcon,
+	refresh: RefreshIcon,
+	restart_alt: RestartAltIcon,
+	search: SearchIcon,
+	settings: SettingsIcon,
+	shapes: ShapesIcon,
+	smart_toy: SmartToyIcon,
+	steps: StepsIcon,
+	terminal: TerminalIcon,
+	visibility: VisibilityIcon,
+	warning: WarningIcon,
+} as const;
+
+export type PiIconName = keyof typeof PI_ICONS;
+
+export function resolvePiIcon(icon: PiIconName | ComponentType): ComponentType {
+	if (typeof icon === "string") {
+		return PI_ICONS[icon];
+	}
+	return icon;
+}
