@@ -30,26 +30,41 @@ With this platform:
 
 ---
 
-## 2. Repository & Plugin Package Layout
+## 2. Repository & Multi-Plugin Package Layout
 
-`pi-roam-effect-ui` is itself a valid **Pi Roam plugin repository** (`igouss.effect-ui`) whose `package.json` also exports the lightweight `./contract.web` contract and `./testing` harness for consumer plugins:
+`pi-roam-effect-ui` uses Pi Roam's **multi-plugin repository layout (Layout C)** (`"chord": { "plugins": ["plugins/effect-ui", "plugins/effect-ui-devtools"] }` in `package.json`). This keeps `effect` and `@effect/ui-devtools` locked to the exact same version (required by `@effect/ui-devtools`), ships both plugins from one git source (`github:igouss/pi-roam-effect-ui`), allows toggling `igouss.effect-ui-devtools` on/off independently in Pi Roam's Plugins tab, and exports `./contract.web` and `./testing` for consumer plugins:
 
 ```text
 pi-roam-effect-ui/
-├── plugin.json                   # Pi Roam plugin manifest ("name": "igouss.effect-ui")
-├── plugin.ts                     # export const effectUiPlugin = plugin("igouss.effect-ui")
-├── package.json                  # Exports "./contract.web", "./testing"; deps: { "effect": "^4.2.3" }
+├── package.json                  # "chord": { "plugins": ["plugins/effect-ui", "plugins/effect-ui-devtools"] }
+│                                 # Exports "./contract.web", "./testing"; deps: { "effect": "4.2.3", "@effect/ui-devtools": "4.2.3" }
 ├── tsconfig.json                 # Extends @earendil-works/pi-roam/tsconfig.plugin.json
 ├── biome.json                    # Extends @earendil-works/pi-roam/biome.plugin.json + bans "effect" barrel
-├── contract.web.tsx              # TINY consumer entry (~1 KB runtime): EffectUi types, EffectUiPlatform registry token, <EffectIsland />, typed view factories (ZERO runtime effect imports!)
-├── web.tsx                       # Pi Roam web facet: bundles effect/ui ONCE, serves EffectUiPlatform registry, registers pageHold lifecycle, imports kit/theme.css
-├── messages.ts                   # Plugin translations (fallback/error messages)
+├── plugins/
+│   ├── effect-ui/                # Plugin 1: igouss.effect-ui (default: "on", icon: "layers")
+│   │   ├── plugin.json           # Manifest ("name": "igouss.effect-ui", "icon": "layers", "default": "on")
+│   │   ├── plugin.ts             # export const effectUiPlugin = plugin("igouss.effect-ui")
+│   │   ├── README.md             # Pure CommonMark plugin docs
+│   │   ├── CHANGELOG.md
+│   │   ├── contract.web.tsx      # TINY consumer entry (~1 KB runtime): EffectUi types, EffectUiPlatform & EffectUiDebugSinks registry tokens, defineEffectFeature, <EffectIsland />, typed view factories (ZERO runtime effect imports!)
+│   │   ├── web.tsx               # Bundles effect/ui ONCE, serves EffectUiPlatform & EffectUiDebugSinks registries, registers pageHold lifecycle, imports kit/theme.css
+│   │   └── messages.ts           # Plugin translations (fallback/error messages)
+│   └── effect-ui-devtools/       # Plugin 2: igouss.effect-ui-devtools (default: "off", icon: "monitoring")
+│       ├── plugin.json           # Manifest ("name": "igouss.effect-ui-devtools", "icon": "monitoring", "default": "off", "requires": ["igouss.effect-ui"])
+│       ├── plugin.ts             # export const effectUiDevtoolsPlugin = plugin("igouss.effect-ui-devtools")
+│       ├── README.md             # Pure CommonMark plugin docs
+│       ├── CHANGELOG.md
+│       ├── contract.ts           # Chord remote contract for streaming MessageLog.Wire batches & control commands over /chord
+│       ├── server.ts             # Server-side @effect/ui-devtools/Inspector + optional /x/igouss.effect-ui-devtools/viewer route (with route-level CSP)
+│       ├── worker.ts             # Pi Roam Code Mode agent tools (igouss__effect_ui_devtools__*)
+│       ├── web.tsx               # Contributes sink to EffectUiDebugSinks, WebMCP (panel: false, document.modelContext), ⌘K "Open Effect UI Inspector", CSP-safe native inspector modal/sidePart
+│       └── messages.ts           # DevTools UI translations
 ├── src/
-│   ├── platform.ts               # Builds the live EffectUi runtime namespace + shared page-wide PiChord / AtomRegistry / PiI18n / PiMessageLog
-│   ├── schema.ts                 # fromPiSchema() bridge (@earendil-works/pi-schema -> effect/Schema)
+│   ├── platform.ts               # Builds the live EffectUi runtime namespace + lazy LiveHostTier (PiChord / AtomRegistry / PiI18n / PiMessageLog / DebugSinks fanout)
+│   ├── schema.ts                 # fromPiSchema() bridge (@earendil-works/pi-schema -> effect/Schema, R = never)
 │   ├── errors.ts                 # Typed ChordFailure tagged errors (Unavailable, Failed, Refused, InvalidParams)
-│   ├── chord.ts                  # Shared PiChord service (ref-counted raw JSON holds, followMembers, 30s linger, keep, AbortSignal, reloadState drain)
-│   ├── query.ts                  # defineChordHoldQuery, defineThingQuery, WorkspaceQuery, ThingsListQuery, ManagedThingsListQuery, SelectionListQuery, LocateQuery, TargetNamesQuery, MeQuery, PublicBaseQuery
+│   ├── chord.ts                  # Shared PiChord service (WeakMap<Contract, ...> ref-counted holds, followMembers, 30s linger, keep, AbortSignal, reloadState drain)
+│   ├── query.ts                  # defineChordHoldQuery, 4-state view helper, defineThingQuery, WorkspaceQuery, ThingsListQuery, ManagedThingsListQuery, SelectionListQuery, LocateQuery, TargetNamesQuery, MeQuery, PublicBaseQuery
 │   ├── command.ts                # defineChordCommand (tick-gated RPCs, keep, fiber cancellation -> AbortSignal, optimistic patches)
 │   ├── services/
 │   │   ├── host.ts               # PiHost service (raw Chord Host<PiRoamPrincipal>)
@@ -58,12 +73,12 @@ pi-roam-effect-ui/
 │   │   ├── slots.ts              # PiSlots service + pageSlotAtom() wrapping slotOf()
 │   │   ├── i18n.ts               # PiI18n service + language Atom wrapping followActiveLanguage()
 │   │   ├── environment.ts        # PiViewport (narrow viewport) & PiPaneVisibility (usePaneShown) Atoms
-│   │   └── logging.ts            # PiMessageLog layer -> Pi Roam reportError / reportWarning + dev ring buffer
+│   │   └── logging.ts            # PiMessageLog layer -> Pi Roam reportError / reportWarning + EffectUiDebugSinks fanout
 │   ├── portal.ts                 # ReactSlot Mount.make() + PortalRegistry service for Effect UI -> React embedding
 │   ├── kit/
 │   │   ├── curated.ts            # Curated subset of effect/ui/kit re-exports (~15-20 primitives to keep bundle ~260 KB gz)
-│   │   ├── theme.css             # Static CSP-safe Elanor-tokenized styles (loaded ONCE by web.tsx)
-│   │   └── primitives.ts         # Styled helpers: UiButton, UiField, UiTextInput, UiTextArea, UiCheckbox, UiSwitch, UiSelect, UiStack, UiRow, UiCard, UiBadge, UiDialog, UiDrawer, UiPopover, UiMenu, UiErrorLine, UiNotAvailable, UiEmptyState
+│   │   ├── theme.css             # Static CSP-safe Elanor-tokenized styles + [data-selectable] rule (loaded ONCE by plugins/effect-ui/web.tsx)
+│   │   └── primitives.ts         # Styled helpers: UiButton, UiIconButton, UiTitleRow, UiRowList, UiSearchField, UiConfirmPopover, UiConfirmSheet, UiField, UiTextInput, UiTextArea, UiSelect, UiStack, UiRow, UiCard, UiBadge, UiDialog, UiDrawer, UiPopover, UiMenu, UiLoadingStatus, UiErrorLine, UiNotAvailable, UiEmptyState
 │   └── testing/
 │       ├── index.ts              # createTestEffectUi(), makeTestPiLayer()
 │       ├── mock-chord.ts         # In-memory PiChord + controlled stream/grant/failure test doubles
@@ -75,8 +90,9 @@ pi-roam-effect-ui/
     ├── chord.test.ts
     ├── query-command.test.ts
     ├── runtime-reload.test.ts
-    ├── island.test.tsx           # Component / DOM / portal / key-isolation / StrictMode tests
-    └── bundler.test.ts           # Runs Chord's buildFacet() on BOTH igouss.effect-ui AND smoke-consumer (asserting 0 errors & consumer bundle < 20 KB gz!)
+    ├── devtools.test.ts          # Inspector ingestion, causal chains, redaction, WebMCP registration/teardown, agent tool contract tests
+    ├── island.test.tsx           # Component / DOM / portal / key-isolation / StrictMode / theme & viewport continuity tests
+    └── bundler.test.ts           # Runs Chord's buildFacet() on igouss.effect-ui, igouss.effect-ui-devtools, AND smoke-consumer (asserting 0 errors & consumer bundle < 20 KB gz!)
 ```
 
 ---
@@ -185,12 +201,12 @@ pi-roam-effect-ui/
 - **FR-9.4 (`EffectUiDebugSinks` Extension Hook for `@effect/ui-devtools`)**:
   - `igouss.effect-ui` exposes a Chord Web Registry `EffectUiDebugSinks` allowing an optional companion plugin (`igouss.effect-ui-devtools`) to attach both a `MessageLog` sink (fanned out with `PiMessageLogLayer` via `MessageLog.fanoutAll`) and a `BrowserHost.Controllables` registry (combined via `controllablesAll`), with **zero bundle or runtime overhead** when no DevTools plugin is installed/enabled.
   - Consumer plugins and islands require zero changes to participate in DevTools inspection, Pick, Time travel, or agent inspection—every mounted `<EffectIsland />` automatically reports to the shared `MessageLog` and registers with `Controllables`.
-- **FR-9.5 (Companion `igouss.effect-ui-devtools` Plugin — Phase 6)**:
-  - Packaged as an optional toggleable Pi Roam plugin (`"default": "off"`, `"requires": ["igouss.effect-ui"]`) so production/everyday pages carry zero DevTools bundle weight.
+- **FR-9.5 (Companion `igouss.effect-ui-devtools` Plugin — Planned in Phase 6)**:
+  - Co-located in the same multi-plugin repository (`plugins/effect-ui-devtools`, `"icon": "monitoring"`, `"default": "off"`, `"requires": ["igouss.effect-ui"]`) so `effect` and `@effect/ui-devtools` stay strictly version-locked and everyday pages carry zero DevTools bundle weight when switched off.
   - **Do NOT mount** `@effect/ui-devtools`'s stock `DevTools.layer({ panel: true })` `srcdoc` iframe (blocked by Pi Roam's `style-src 'self'` CSP) or loopback server `127.0.0.1:4774` (blocked by `connect-src 'self'` CSP).
   - **Server + Agent Tools (`server.ts` / `worker.ts`)**: When enabled for a tab (opt-in toggle via ⌘K or Preferences), stream encoded `MessageLog.Wire` batches over a Chord remote contract on `/chord` into `@effect/ui-devtools/Inspector` on the server, and expose native Pi Roam Code Mode agent tools (`igouss__effect_ui_devtools__*`: `list_sessions`, `list_instances`, `list_entries`, `count_entries`, `get_entry`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, plus explicit opt-in `show_entry` / `resume` / `dispatch`). Respects `Schema.Redacted` placeholders and Pi Roam's authentication/permissions remotely and over Tailscale.
+  - **First-Class WebMCP (`document.modelContext`)**: Enable `DevTools.layer({ panel: false, webMcp: { dispatch } })` inside `igouss.effect-ui-devtools/web.tsx` whenever `document.modelContext` exists in the browser (`panel: false` skips the CSP-blocked `srcdoc` iframe). Registers all 15 read/control `effect_ui_*` tools (annotated `{ debugging: true }`) for automatic discovery by `chrome-devtools-mcp --categoryExperimentalThirdParty` and WebMCP-capable browsers; `effect_ui_dispatch` is gated behind an explicit Preferences / ⌘K toggle (off by default). All registered tools automatically unregister via `Effect.abortSignal` when the DevTools layer closes on plugin disable or `RemountAtApplies`.
   - **Human Inspector UI**: Provide a CSP-safe native Pi Roam inspector (`modalRouteView` opened via ⌘K **"Open Effect UI Inspector"** or session `sidePart`, built in Effect UI with `MessageLog.noop` + static `theme.css` + CSSOM Pick highlight) and/or serve `@effect/ui-devtools/dist/viewer.html` on `/x/igouss.effect-ui-devtools/viewer` with its own route `Http` CSP over same-origin WebSocket.
-  - **Optional WebMCP**: Support opt-in `DevTools.layer({ panel: false, webMcp: true })` for external `chrome-devtools-mcp` browser sessions without triggering the `srcdoc` CSP issue.
 
 ### FR-10: Styling, Curated `effect/ui/kit` Elanor Theme & Packaging
 - **FR-10.1**: `igouss.effect-ui/web.tsx` loads **one** static, CSP-compliant `theme.css` styling `effect/ui/kit` primitives using Pi Roam's 491 `--semantic-*` Elanor tokens (automatically honoring both `prefers-color-scheme` and Pi Roam's manual `[data-color-scheme="dark"]` / `[data-color-scheme="light"]` overrides; zero inline `<style>` tags; verified `effect/ui/html` writes inline styles via CSSOM under `style-src-attr 'none'`). Preserve original colours of embedded images and documents. Include `[data-selectable] { -webkit-user-select: text; user-select: text; }` so both mouse selection (including Safari) and Pi Roam's Cmd+A (`pane-commands.tsx`) work automatically on read-only panes.
@@ -200,7 +216,7 @@ pi-roam-effect-ui/
   - Apply `{ preventDefault: true }` on handled navigation/dismissal keys so Pi Roam's `key-dispatch.ts` does not double-handle them. On row deletion, move focus to the next row or section heading rather than dropping focus to `<body>`.
   - For read-only panes, mark visible content regions with `data-selectable` while keeping interactive toolbars and controls outside the selectable region.
 - **FR-10.4 (Manifest Icon & Pure-CommonMark README)**:
-  - Declare a distinct semantic `"icon"` token from Pi Roam's built-in `PLUGIN_ICONS` table in `plugin.json` (e.g. `"layers"` for `igouss.effect-ui`), never omitting it to fall back to `"shapes"`.
+  - Declare distinct semantic `"icon"` tokens from Pi Roam's verified `PLUGIN_ICONS` table in each plugin's `plugin.json` (`"layers"` for `igouss.effect-ui`, `"monitoring"` for `igouss.effect-ui-devtools`), never omitting it to fall back to `"shapes"`.
   - Keep plugin `README.md` pure text CommonMark (no inline `<svg>`/HTML and no external `https://` image URLs, which Pi Roam's plugin viewer and CSP strip/block).
 
 ### FR-11: Testing Harness (`igouss-effect-ui/testing`)
@@ -278,10 +294,12 @@ To prove the Shared Runtime Plugin end-to-end on a real plugin, the acceptance m
 ### Phase 5 — End-to-End Pilot (`igouss.pr-arch-review`)
 - Install `igouss.effect-ui` on Pi Roam, migrate `igouss.pr-arch-review`, verify bundle sizes, tests, live UI, and hot-reload.
 
-### Phase 6 — Optional DevTools Plugin (`igouss.effect-ui-devtools`)
-- Build companion plugin (`"default": "off"`, `"requires": ["igouss.effect-ui"]`) attaching to `EffectUiDebugSinks`.
-- Stream `MessageLog.Wire` batches over `/chord` to server-side `@effect/ui-devtools/Inspector` and expose native Pi Roam agent tools (`list_sessions`, `list_instances`, `list_entries`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, explicit opt-in `dispatch` / `show_entry` / `resume`).
-- Ship CSP-safe human inspector UI (native `modalRouteView` / `sidePart` with `MessageLog.noop` and/or `/x/igouss.effect-ui-devtools/viewer` serving `dist/viewer.html` with route-level CSP), plus optional `panel: false` WebMCP toggle.
+### Phase 6 — Companion DevTools & WebMCP Plugin (`igouss.effect-ui-devtools`)
+- Implement `plugins/effect-ui-devtools` (`"icon": "monitoring"`, `"default": "off"`, `"requires": ["igouss.effect-ui"]`) attaching to `EffectUiDebugSinks`.
+- Enable first-class **WebMCP** via `DevTools.layer({ panel: false, webMcp: { dispatch } })` (`document.modelContext` -> `effect_ui_*` tools with `dispatch` gated by an explicit Preferences / ⌘K toggle and automatic `Effect.abortSignal` teardown on reload).
+- Stream `MessageLog.Wire` batches over `/chord` to server-side `@effect/ui-devtools/Inspector` and expose native Pi Roam agent tools (`igouss__effect_ui_devtools__*`: `list_sessions`, `list_instances`, `list_entries`, `count_entries`, `get_entry`, `get_chain`, `get_state`, `diff_state`, `find_instances`, `get_picked`, explicit opt-in `dispatch` / `show_entry` / `resume`).
+- Ship CSP-safe human inspector UI (native `modalRouteView` / `sidePart` with `MessageLog.noop` and/or `/x/igouss.effect-ui-devtools/viewer` serving `dist/viewer.html` with route-level CSP).
+- Add `test/devtools.test.ts` (including WebMCP registration/unregistration on reload) and include `igouss.effect-ui-devtools` in `test/bundler.test.ts`.
 
 ---
 
