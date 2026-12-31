@@ -7,7 +7,7 @@ import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import { createBrowserDevToolsSink } from "../plugins/effect-ui-devtools/browser-sink.ts";
 import { createInspectorBackend } from "../plugins/effect-ui-devtools/server.ts";
 import { DEVTOOLS_TOOL_VERBS } from "../plugins/effect-ui-devtools/worker.ts";
-import { createDebugSinkHub } from "../src/services/logging.ts";
+import { makeDebugSinkHub } from "../src/services/logging.ts";
 
 function makeFakeRoot(session: string, path: string): BrowserHost.Controllable {
 	return {
@@ -20,33 +20,49 @@ function makeFakeRoot(session: string, path: string): BrowserHost.Controllable {
 }
 
 describe("DebugSinkHub explicit state", () => {
-	it("retroactively binds mounted roots on attach and cleanly unregisters on detach", () => {
-		const hub = createDebugSinkHub();
+	it("retroactively binds mounted roots on attach and cleanly unregisters on detach and Scope close", async () => {
 		let registered = 0;
 		let unregistered = 0;
+		let scopedUnregistered = 0;
 
-		hub.controllables.register(makeFakeRoot("s1", "/Root[a]"));
-		assert.equal(hub.mountedRootCount(), 1);
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const hub = yield* makeDebugSinkHub();
+				assert.equal("dispose" in hub, false);
 
-		const detach = hub.attach({
-			id: "devtools",
-			controllables: {
-				register: () => {
-					registered += 1;
-					return () => {
-						unregistered += 1;
-					};
-				},
-			},
-		});
-		assert.equal(registered, 1);
-		assert.equal(unregistered, 0);
-		assert.deepEqual(hub.attachedSinkIds(), ["devtools"]);
+				hub.controllables.register(makeFakeRoot("s1", "/Root[a]"));
+				assert.equal(hub.mountedRootCount(), 1);
 
-		detach();
-		assert.equal(unregistered, 1);
-		assert.deepEqual(hub.attachedSinkIds(), []);
-		hub.dispose();
+				const detach = hub.attach({
+					id: "devtools",
+					controllables: {
+						register: () => {
+							registered += 1;
+							return () => {
+								unregistered += 1;
+							};
+						},
+					},
+				});
+				assert.equal(registered, 1);
+				assert.equal(unregistered, 0);
+				assert.deepEqual(hub.attachedSinkIds(), ["devtools"]);
+
+				detach();
+				assert.equal(unregistered, 1);
+				assert.deepEqual(hub.attachedSinkIds(), []);
+
+				hub.attach({
+					id: "scoped-devtools",
+					controllables: {
+						register: () => () => {
+							scopedUnregistered += 1;
+						},
+					},
+				});
+			}).pipe(Effect.scoped),
+		);
+		assert.equal(scopedUnregistered, 1);
 	});
 });
 

@@ -211,6 +211,9 @@ export class IslandMount extends Domain.Aggregate("IslandMount", {
 			s.lifecycle.playback._tag !== "PausedTimeTravel" ||
 			s.lifecycle.controllableRegistered === true,
 	},
+	transitions: {
+		ClosedIsTerminal: ({ before, after }) => before.lifecycle._tag !== "Closed" || after.lifecycle._tag === "Closed",
+	},
 	commands: [
 		BeginMount,
 		CompleteMount,

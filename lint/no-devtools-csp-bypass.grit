@@ -1,0 +1,5 @@
+language js
+
+`DevTools.layer($...)` as $match where {
+	register_diagnostic(span=$match, message="Do not mount @effect/ui-devtools DevTools.layer(...); its srcdoc iframe and 127.0.0.1:4774 loopback violate Pi Roam CSP. Use @effect/ui-devtools/Inspector over /chord.", severity="error")
+}

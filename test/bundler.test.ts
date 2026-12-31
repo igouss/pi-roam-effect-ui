@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { buildFacet, discoverPlugins } from "@earendil-works/chord/plugins";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, changelogSince } from "@earendil-works/pi-roam/v1";
 
 /** Exact `KINDS.*.hostPackages` lists from `@earendil-works/pi-roam` `dist/src/app.d.ts`. */
 const WEB_HOST_EXTERNALS = [
@@ -64,11 +64,27 @@ describe("Zero-legacy pure-.ts & Chord production buildFacet conformance", () =>
 		const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
 			readonly dependencies?: Record<string, string>;
 			readonly optionalDependencies?: Record<string, string>;
+			readonly exports?: Record<string, string>;
 		};
 		const runtimeDeps = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.optionalDependencies ?? {})];
 		for (const dep of runtimeDeps) {
 			for (const forbidden of FORBIDDEN_HOST_DEP_PREFIXES) {
 				assert.notEqual(dep, forbidden, `Host package "${dep}" must not appear in runtime dependencies`);
+			}
+		}
+
+		// Verify tsconfig.json extends Pi Roam's plugin base config.
+		const tsconfig = JSON.parse(readFileSync("tsconfig.json", "utf8")) as { readonly extends?: string };
+		assert.equal(tsconfig.extends, "@earendil-works/pi-roam/tsconfig.plugin.json");
+
+		// Verify every plugins/*/contract*.ts file is exposed in package.json exports.
+		const exportedTargets = new Set(Object.values(pkg.exports ?? {}));
+		for (const pluginDir of ["plugins/effect-ui", "plugins/effect-ui-devtools"]) {
+			for (const entry of readdirSync(pluginDir, { withFileTypes: true })) {
+				if (entry.isFile() && /^contract(\.[a-z]+)?\.ts$/.test(entry.name)) {
+					const target = `./${pluginDir}/${entry.name}`;
+					assert.equal(exportedTargets.has(target), true, `${target} must be listed in package.json exports`);
+				}
 			}
 		}
 
@@ -89,9 +105,23 @@ describe("Zero-legacy pure-.ts & Chord production buildFacet conformance", () =>
 		assert.equal(devtoolsManifest.default, "off");
 		assert.deepEqual(devtoolsManifest.requires, ["igouss.effect-ui"]);
 
-		for (const pluginDir of ["plugins/effect-ui", "plugins/effect-ui-devtools"]) {
+		for (const [pluginDir, manifest] of [
+			["plugins/effect-ui", runtimeManifest],
+			["plugins/effect-ui-devtools", devtoolsManifest],
+		] as const) {
 			const readme = readFileSync(`${pluginDir}/README.md`, "utf8");
 			const changelog = readFileSync(`${pluginDir}/CHANGELOG.md`, "utf8");
+			const firstLine = readme.split(/\r?\n/)[0] ?? "";
+			assert.equal(
+				firstLine,
+				`# ${String(manifest.title)}`,
+				`${pluginDir}/README.md heading must match plugin.json title`,
+			);
+			assert.notEqual(
+				changelogSince(changelog, String(manifest.version)),
+				null,
+				`${pluginDir}/CHANGELOG.md must contain a "## [${String(manifest.version)}]" heading`,
+			);
 			assert.ok(changelog.trim().length > 0, `${pluginDir}/CHANGELOG.md must be non-empty`);
 			assert.equal(
 				/<(div|span|img|table|script)\b/i.test(readme),

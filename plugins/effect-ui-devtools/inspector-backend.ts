@@ -2,6 +2,11 @@
 
 import { invalid, type JsonValue } from "@earendil-works/pi-roam/v1";
 import * as Inspector from "@effect/ui-devtools/Inspector";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import type * as MessageLog from "effect/ui/MessageLog";
 import { makeState, modifyState, getState as readRefState, updateState } from "../../src/state.ts";
 import {
@@ -376,30 +381,42 @@ export const createInspectorBackend = (options?: InspectorBackendOptions): Inspe
 			...(dispatchMessages !== undefined ? { messages: [...dispatchMessages] } : {}),
 			createdAt: Date.now(),
 		};
-		return await new Promise<JsonValue>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				updateState(stateRef, (current) => {
-					if (!current.pending.has(reqId)) return current;
-					const pending = new Map(current.pending);
-					pending.delete(reqId);
-					return { ...current, pending };
-				});
-				reject(
-					invalid("args", "No active Effect UI DevTools sink is attached for this session.", {
-						message: messages.message("errSinkDetached"),
-					}),
-				);
-			}, controlTimeoutMs);
-			updateState(stateRef, (current) => {
-				const pending = new Map(current.pending);
-				pending.set(reqId, { request, resolve, reject, timer, delivered: true });
-				return { ...current, pending };
-			});
-			const controlListeners = [...readRefState(stateRef).controlListeners];
-			for (const listener of controlListeners) {
-				listener(request);
-			}
+		const deferred = Deferred.makeUnsafe<JsonValue, Error>();
+		updateState(stateRef, (current) => {
+			const pending = new Map(current.pending);
+			pending.set(reqId, { request, deferred });
+			return { ...current, pending };
 		});
+		const controlListeners = [...readRefState(stateRef).controlListeners];
+		for (const listener of controlListeners) {
+			listener(request);
+		}
+		return await Effect.runPromise(
+			Deferred.await(deferred).pipe(
+				Effect.timeoutOption(Duration.millis(controlTimeoutMs)),
+				Effect.flatMap(
+					Option.match({
+						onNone: () =>
+							Effect.fail(
+								invalid("args", "No active Effect UI DevTools sink is attached for this session.", {
+									message: messages.message("errSinkDetached"),
+								}),
+							),
+						onSome: Effect.succeed,
+					}),
+				),
+				Effect.ensuring(
+					Effect.sync(() => {
+						updateState(stateRef, (current) => {
+							if (!current.pending.has(reqId)) return current;
+							const pending = new Map(current.pending);
+							pending.delete(reqId);
+							return { ...current, pending };
+						});
+					}),
+				),
+			),
+		);
 	};
 
 	const subscribeControlRequests = (listener: (request: InspectorControlRequest) => void): (() => void) => {
@@ -462,12 +479,11 @@ export const createInspectorBackend = (options?: InspectorBackendOptions): Inspe
 		);
 
 		if (item === undefined) return { ok: false };
-		clearTimeout(item.timer);
 		if (ok) {
 			notifyListeners(listeners);
-			item.resolve(result ?? { ok: true });
+			Deferred.doneUnsafe(item.deferred, Exit.succeed(result ?? { ok: true }));
 		} else {
-			item.reject(invalid("args", error ?? "Control request failed."));
+			Deferred.doneUnsafe(item.deferred, Exit.fail(invalid("args", error ?? "Control request failed.")));
 		}
 		return { ok: true };
 	};
@@ -485,11 +501,13 @@ export const createInspectorBackend = (options?: InspectorBackendOptions): Inspe
 			],
 		);
 		for (const item of pendingItems) {
-			clearTimeout(item.timer);
-			item.reject(
-				invalid("args", "No active Effect UI DevTools sink is attached for this session.", {
-					message: messages.message("errSinkDetached"),
-				}),
+			Deferred.doneUnsafe(
+				item.deferred,
+				Exit.fail(
+					invalid("args", "No active Effect UI DevTools sink is attached for this session.", {
+						message: messages.message("errSinkDetached"),
+					}),
+				),
 			);
 		}
 	};

@@ -6,15 +6,11 @@ import {
 	type ParamsOf,
 	type Reference,
 	type RefState,
+	reportError,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import {
-	type ChordCommandError,
-	ChordFailedError,
-	ChordUnavailableError,
-	classifyChordError,
-	formatChordErrorMessage,
-} from "../errors.ts";
+import * as Effect from "effect/Effect";
+import { type ChordCommandError, ChordUnavailableError, classifyChordError } from "../errors.ts";
 import { getState, makeState, modifyState, updateState } from "../state.ts";
 import { createFollowProbe } from "./follow-probe.ts";
 import {
@@ -30,6 +26,7 @@ import {
 	type HoldRecordState,
 	hasActiveLease,
 	type LingerPolicy,
+	namesNoFollowedMember,
 	nextConnectionState,
 	type PiChordOptions,
 	type PiChordStats,
@@ -49,7 +46,7 @@ export interface ChordHoldTable {
 		params: ParamsOf<C>,
 		lingerOption?: boolean,
 	) => { readonly entry: HoldEntry; readonly give: () => void };
-	readonly waitForLive: (entry: HoldEntry, signal: AbortSignal) => Promise<Reference<Contract>>;
+	readonly waitForLiveEffect: (entry: HoldEntry) => Effect.Effect<Reference<Contract>, ChordCommandError>;
 	readonly retry: <C extends Contract>(Type: C, params: ParamsOf<C>) => void;
 	readonly drainSync: () => void;
 	readonly markReload: () => void;
@@ -60,6 +57,10 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 	const lingerMs = options?.lingerMs ?? HELD_LINGER_MS;
 	const cap = options?.cap ?? HELD_LINGER_CAP;
 	const entries = new WeakMap<Contract, Map<string, HoldEntry>>();
+	// Microtask-scoped refusal burst dedup matching Pi Roam `HeldStore.#refusals`:
+	// avoids duplicate `host.hold(...)` throws & double `reportError` within one burst
+	// without permanently caching negative results.
+	const burstRefusals = new WeakMap<Contract, Map<string, unknown>>();
 	const probe = createFollowProbe(host);
 	const tableRef = makeState<ChordTableState>({
 		reloadGeneration: options?.initialGeneration ?? 0,
@@ -221,6 +222,7 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 				releaseEntry(entry);
 			}
 		}, lingerMs);
+		(timer as { readonly unref?: () => void }).unref?.();
 
 		const installed = modifyState(entry.state, (latest): readonly [boolean, HoldRecordState] => {
 			if (hasActiveLease(latest) || latest.lease._tag === "Lingering") {
@@ -309,7 +311,35 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 		candidates: ReadonlyArray<string>,
 		lingerPolicy: LingerPolicy,
 	): HoldEntry {
-		const { ref, followed } = probe.holdWithFollowProbe(Type, params, candidates);
+		const standing = burstRefusals.get(Type)?.get(key);
+		if (standing !== undefined) {
+			throw standing;
+		}
+		let probed: { readonly ref: Reference<C>; readonly followed: ReadonlySet<string> };
+		try {
+			probed = probe.holdWithFollowProbe(Type, params, candidates);
+		} catch (error) {
+			if (!namesNoFollowedMember(error)) {
+				let byKey = burstRefusals.get(Type);
+				if (byKey === undefined) {
+					byKey = new Map();
+					burstRefusals.set(Type, byKey);
+				}
+				byKey.set(key, error);
+				reportError("igouss.effect-ui: a hold the host refused", error, BACKGROUND_CONTEXT);
+				const refMap = byKey;
+				queueMicrotask(() => {
+					if (refMap.get(key) === error) {
+						refMap.delete(key);
+						if (refMap.size === 0) {
+							burstRefusals.delete(Type);
+						}
+					}
+				});
+			}
+			throw error;
+		}
+		const { ref, followed } = probed;
 		const generation = getState(tableRef).reloadGeneration;
 		const entry: HoldEntry = {
 			Type,
@@ -457,7 +487,7 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 		};
 	}
 
-	function waitForLive(entry: HoldEntry, signal: AbortSignal): Promise<Reference<Contract>> {
+	function waitForLiveEffect(entry: HoldEntry): Effect.Effect<Reference<Contract>, ChordCommandError> {
 		const contract = contractNameOf(entry.Type);
 		const check = (
 			state: RefState,
@@ -484,62 +514,35 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 		};
 
 		const immediate = check(entry.ref.state.value);
-		if (immediate.kind === "live") return Promise.resolve(entry.ref);
-		if (immediate.kind === "error") return Promise.reject(immediate.error);
+		if (immediate.kind === "live") return Effect.succeed(entry.ref);
+		if (immediate.kind === "error") return Effect.fail(immediate.error);
 
-		if (signal.aborted) {
-			return Promise.reject(
-				new ChordFailedError({
-					contract,
-					code: "aborted",
-					message: formatChordErrorMessage(signal.reason ?? "Aborted"),
-					retryable: true,
-				}),
-			);
-		}
-
-		return new Promise<Reference<Contract>>((resolve, reject) => {
+		return Effect.callback<Reference<Contract>, ChordCommandError>((resume) => {
 			const watcherAbort = new AbortController();
-			const settledRef = makeState(false);
-
-			const finish = (fn: () => void) => {
-				const shouldFinish = modifyState(settledRef, (done) => (done ? [false, true] : [true, true]));
-				if (!shouldFinish) return;
-				signal.removeEventListener("abort", onAbort);
+			const finish = (effect: Effect.Effect<Reference<Contract>, ChordCommandError>) => {
 				watcherAbort.abort();
-				fn();
+				resume(effect);
 			};
-
-			const onAbort = () => {
-				finish(() =>
-					reject(
-						new ChordFailedError({
-							contract,
-							code: "aborted",
-							message: formatChordErrorMessage(signal.reason ?? "Aborted"),
-							retryable: true,
-						}),
-					),
-				);
-			};
-
-			signal.addEventListener("abort", onAbort, { once: true });
 
 			void entry.ref.state
 				.watch(withAbortSignal(watcherAbort.signal, BACKGROUND_CONTEXT))
 				.then((handle) => {
+					if (watcherAbort.signal.aborted) {
+						void handle.stop().catch(() => {});
+						return;
+					}
 					const initial = check(handle.value);
 					if (initial.kind === "live") {
-						finish(() => resolve(entry.ref));
+						finish(Effect.succeed(entry.ref));
 						return;
 					}
 					if (initial.kind === "error") {
-						finish(() => reject(initial.error));
+						finish(Effect.fail(initial.error));
 						return;
 					}
 					void handle.closed.then(() => {
-						finish(() =>
-							reject(
+						finish(
+							Effect.fail(
 								new ChordUnavailableError({
 									contract,
 									code: "released",
@@ -552,15 +555,21 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 						if (call.kind !== "value") return;
 						const next = check(call.value);
 						if (next.kind === "live") {
-							finish(() => resolve(entry.ref));
+							finish(Effect.succeed(entry.ref));
 						} else if (next.kind === "error") {
-							finish(() => reject(next.error));
+							finish(Effect.fail(next.error));
 						}
 					});
 				})
 				.catch((error) => {
-					finish(() => reject(classifyChordError(error, { contract, forCommand: true })));
+					if (!watcherAbort.signal.aborted) {
+						finish(Effect.fail(classifyChordError(error, { contract, forCommand: true })));
+					}
 				});
+
+			return Effect.sync(() => {
+				watcherAbort.abort();
+			});
 		});
 	}
 
@@ -579,7 +588,7 @@ export function createChordHoldTable(host: HoldingHost, options?: PiChordOptions
 	return {
 		acquireWatcher,
 		acquireCallKeep,
-		waitForLive,
+		waitForLiveEffect,
 		retry: (Type, params) => {
 			const entry = entries.get(Type)?.get(paramsKey(params));
 			if (entry !== undefined && entry.ref.state.value.kind !== "ended") {

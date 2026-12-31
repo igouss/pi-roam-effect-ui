@@ -39,6 +39,7 @@ export const ElanorNoticeMount = defineReactStreamPortal<
 			Notice.Root,
 			{
 				...(args.semantic !== undefined ? { semantic: args.semantic as never } : {}),
+				...(args.detail !== undefined ? { defaultOpen: true } : {}),
 				...(args.closable ? { onClose: () => emit({ _tag: "Close" }) } : {}),
 			},
 			createElement(Notice.Title, null, args.title),
@@ -82,7 +83,7 @@ export const ElanorEmptyStateMount = defineReactStreamPortal<
 				createElement(
 					EmptyState.Copy,
 					null,
-					createElement(EmptyState.Title, null, args.title),
+					createElement(EmptyState.Title, { level: 3 }, args.title),
 					args.description !== undefined ? createElement(EmptyState.Description, null, args.description) : null,
 				),
 				args.actionLabel !== undefined
@@ -204,10 +205,12 @@ export const Elanor = {
 			...(options.actionLabel !== undefined ? { actionLabel: options.actionLabel } : {}),
 			closable: options.onClose !== undefined,
 		});
+		const el = h.div.attr("data-elanor", "notice");
+		const tagged = options.semantic !== undefined ? el.attr("data-semantic", options.semantic) : el;
 		if (options.onAction !== undefined || options.onClose !== undefined) {
 			const onAction = options.onAction;
 			const onClose = options.onClose;
-			return h.div.onMount(
+			return tagged.onMount(
 				issued.pipe(
 					Mount.map((event) => {
 						if (event._tag === "Action" && onAction !== undefined) return onAction;
@@ -217,7 +220,7 @@ export const Elanor = {
 				),
 			);
 		}
-		return h.div.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
+		return tagged.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
 	},
 
 	EmptyState: <Msg>(
@@ -234,9 +237,10 @@ export const Elanor = {
 			...(options.description !== undefined ? { description: options.description } : {}),
 			...(options.actionLabel !== undefined ? { actionLabel: options.actionLabel } : {}),
 		});
+		const el = h.div.attr("data-elanor", "empty-state");
 		return options.onAction !== undefined
-			? h.div.onMount(issued.pipe(Mount.map(() => options.onAction as Msg)))
-			: h.div.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
+			? el.onMount(issued.pipe(Mount.map(() => options.onAction as Msg)))
+			: el.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
 	},
 
 	FileCard: <Msg>(
@@ -253,9 +257,10 @@ export const Elanor = {
 			...(options.description !== undefined ? { description: options.description } : {}),
 			...(options.actionLabel !== undefined ? { actionLabel: options.actionLabel } : {}),
 		});
+		const el = h.div.attr("data-elanor", "file-card");
 		return options.onAction !== undefined
-			? h.div.onMount(issued.pipe(Mount.map(() => options.onAction as Msg)))
-			: h.div.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
+			? el.onMount(issued.pipe(Mount.map(() => options.onAction as Msg)))
+			: el.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
 	},
 
 	Chip: <Msg>(
@@ -273,9 +278,11 @@ export const Elanor = {
 			...(options.semantic !== undefined ? { semantic: options.semantic } : {}),
 			removable: options.onRemove !== undefined,
 		});
+		const el = h.span.attr("data-elanor", "chip");
+		const tagged = options.semantic !== undefined ? el.attr("data-semantic", options.semantic) : el;
 		return options.onRemove !== undefined
-			? h.span.onMount(issued.pipe(Mount.map(() => options.onRemove as Msg)))
-			: h.span.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
+			? tagged.onMount(issued.pipe(Mount.map(() => options.onRemove as Msg)))
+			: tagged.onMount(issued.pipe(Mount.map(() => Component.noop as unknown as Msg)));
 	},
 
 	Component: <Msg, P extends object>(h: Html.H<Msg>, Component: ComponentType<P>, props: P) =>

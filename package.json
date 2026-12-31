@@ -23,6 +23,7 @@
 		"./worker": "./src/worker/index.ts",
 		"./web": "./src/web/index.ts",
 		"./testing": "./src/testing/index.ts",
+		"./contract.web": "./plugins/effect-ui/contract.web.ts",
 		"./devtools/contract": "./plugins/effect-ui-devtools/contract.ts"
 	},
 	"engines": {
@@ -56,6 +57,7 @@
 		"typecheck": "tsc -p .",
 		"check:plugin": "pi-roam plugin check .",
 		"check": "npm run typecheck && npm run lint && npm run check:plugin",
-		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\""
+		"validate": "npm run typecheck && npm run lint && npm test",
+		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=10000 \"test/*.test.ts\""
 	}
 }

@@ -222,6 +222,9 @@ export class DevToolsSession extends Domain.Aggregate("DevToolsSession", {
 			return s.sink.boundRoots.every((r) => mounted.has(r));
 		},
 	},
+	transitions: {
+		SeqNeverDecreases: ({ before, after }) => after.lastIngestedSeq >= before.lastIngestedSeq,
+	},
 	commands: [
 		RegisterRoot,
 		UnregisterRoot,

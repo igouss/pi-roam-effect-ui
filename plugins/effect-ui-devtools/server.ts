@@ -14,6 +14,10 @@ import {
 	untilAborted,
 } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import { makeState, modifyState, getState as readRefState } from "../../src/state.ts";
 import {
 	DEFAULT_INSPECTOR_CONFIG,
@@ -43,71 +47,83 @@ export const InspectorConfigValue = effectUiDevtoolsPlugin.thingValue(EffectUiIn
 // Host-served local runtime object (matching Pi Roam `plugins/terminals/host.ts`)
 // ---------------------------------------------------------------------------
 
-interface InspectorHost {
+export interface InspectorHostService {
 	readonly backendFor: (thing: ThingId, initialConfig?: InspectorConfig) => InspectorBackend;
 	readonly retire: (thing: ThingId) => void;
-	readonly stop: () => void;
 }
 
-const InspectorHostRegistry = effectUiDevtoolsPlugin.registry<InspectorHost | undefined, InspectorHost | undefined>(
-	"host-registry",
-	{ version: 1 },
+/** Effect service owning the live per-Thing `InspectorBackend` map for a host lifetime. */
+export class InspectorHost extends Context.Service<InspectorHost, InspectorHostService>()(
+	"igouss.effect-ui-devtools/InspectorHost",
+) {}
+
+const InspectorHostRegistry = effectUiDevtoolsPlugin.registry<
+	InspectorHostService | undefined,
+	InspectorHostService | undefined
+>("host-registry", { version: 1 });
+
+/** `Scope`-managed layer owning all live `InspectorBackend` instances. */
+export const InspectorHostLive: Layer.Layer<InspectorHost> = Layer.effect(
+	InspectorHost,
+	Effect.gen(function* () {
+		const backendsRef = makeState<ReadonlyMap<ThingId, InspectorBackend>>(new Map());
+
+		yield* Effect.addFinalizer(() =>
+			Effect.sync(() => {
+				const all = modifyState(
+					backendsRef,
+					(map): readonly [readonly InspectorBackend[], ReadonlyMap<ThingId, InspectorBackend>] => [
+						[...map.values()],
+						new Map(),
+					],
+				);
+				for (const backend of all) {
+					backend.dispose();
+				}
+			}),
+		);
+
+		return {
+			backendFor: (thing, initialConfig) => {
+				const existing = readRefState(backendsRef).get(thing);
+				if (existing !== undefined) return existing;
+				const created = createInspectorBackend({ initialConfig });
+				const kept = modifyState(
+					backendsRef,
+					(map): readonly [InspectorBackend, ReadonlyMap<ThingId, InspectorBackend>] => {
+						const winner = map.get(thing);
+						if (winner !== undefined) return [winner, map];
+						const next = new Map(map);
+						next.set(thing, created);
+						return [created, next];
+					},
+				);
+				if (kept !== created) {
+					created.dispose();
+				}
+				return kept;
+			},
+			retire: (thing) => {
+				const removed = modifyState(
+					backendsRef,
+					(map): readonly [InspectorBackend | undefined, ReadonlyMap<ThingId, InspectorBackend>] => {
+						const found = map.get(thing);
+						if (found === undefined) return [undefined, map];
+						const next = new Map(map);
+						next.delete(thing);
+						return [found, next];
+					},
+				);
+				removed?.dispose();
+			},
+		};
+	}),
 );
 
-function createInspectorHost(): InspectorHost {
-	const backendsRef = makeState<ReadonlyMap<ThingId, InspectorBackend>>(new Map());
-	return {
-		backendFor: (thing, initialConfig) => {
-			const existing = readRefState(backendsRef).get(thing);
-			if (existing !== undefined) return existing;
-			const created = createInspectorBackend({ initialConfig });
-			const kept = modifyState(
-				backendsRef,
-				(map): readonly [InspectorBackend, ReadonlyMap<ThingId, InspectorBackend>] => {
-					const winner = map.get(thing);
-					if (winner !== undefined) return [winner, map];
-					const next = new Map(map);
-					next.set(thing, created);
-					return [created, next];
-				},
-			);
-			if (kept !== created) {
-				created.dispose();
-			}
-			return kept;
-		},
-		retire: (thing) => {
-			const removed = modifyState(
-				backendsRef,
-				(map): readonly [InspectorBackend | undefined, ReadonlyMap<ThingId, InspectorBackend>] => {
-					const found = map.get(thing);
-					if (found === undefined) return [undefined, map];
-					const next = new Map(map);
-					next.delete(thing);
-					return [found, next];
-				},
-			);
-			removed?.dispose();
-		},
-		stop: () => {
-			const all = modifyState(
-				backendsRef,
-				(map): readonly [readonly InspectorBackend[], ReadonlyMap<ThingId, InspectorBackend>] => [
-					[...map.values()],
-					new Map(),
-				],
-			);
-			for (const backend of all) {
-				backend.dispose();
-			}
-		},
-	};
-}
-
 function pickInspectorHost(
-	table: RegistryTable<InspectorHost | undefined>,
+	table: RegistryTable<InspectorHostService | undefined>,
 	{ report }: ComposeContext,
-): InspectorHost | undefined {
+): InspectorHostService | undefined {
 	const [first, ...more] = table;
 	if (more.length > 0) {
 		report({
@@ -118,24 +134,23 @@ function pickInspectorHost(
 	return first?.value;
 }
 
-function serveInspectorHost(host: FacetHost<PiRoamPrincipal>): () => InspectorHost | undefined {
-	let currentHost: InspectorHost | undefined;
+function serveInspectorHost(host: FacetHost<PiRoamPrincipal>): () => InspectorHostService | undefined {
+	const currentHostRef = makeState<InspectorHostService | undefined>(undefined);
 	host.serve(InspectorHostRegistry, { compose: pickInspectorHost });
 	contribute(host, effectUiDevtoolsPlugin.id("host"), (self) => {
-		const inspectorHost = createInspectorHost();
-		currentHost = inspectorHost;
+		const runtime = ManagedRuntime.make(InspectorHostLive);
+		const openedHost = runtime.runSync(InspectorHost);
+		modifyState(currentHostRef, () => [undefined, openedHost] as const);
 		self.open(
-			async () => inspectorHost,
-			(opened) => {
-				if (currentHost === opened) {
-					currentHost = undefined;
-				}
-				opened.stop();
+			async () => ({ runtime, host: openedHost }),
+			async ({ runtime: openedRuntime, host: opened }) => {
+				modifyState(currentHostRef, (prev) => [undefined, prev === opened ? undefined : prev] as const);
+				await openedRuntime.dispose();
 			},
 		);
-		self.contribute(InspectorHostRegistry, inspectorHost);
+		self.contribute(InspectorHostRegistry, openedHost);
 	});
-	return () => currentHost;
+	return () => readRefState(currentHostRef);
 }
 
 export default defineFacet((host) => {
@@ -149,6 +164,13 @@ export default defineFacet((host) => {
 		implement: ({ self, thing }) => {
 			const hostRef = self.registry(InspectorHostRegistry);
 			const configValue = InspectorConfigValue.at(self, thing);
+			const readConfig = (): InspectorConfig => {
+				try {
+					return configValue.value.value ?? DEFAULT_INSPECTOR_CONFIG;
+				} catch {
+					return DEFAULT_INSPECTOR_CONFIG;
+				}
+			};
 			const getBackend = (): InspectorBackend => {
 				const liveHost = hostRef.value;
 				if (liveHost === undefined) {
@@ -156,11 +178,11 @@ export default defineFacet((host) => {
 						message: messages.message("errSinkDetached"),
 					});
 				}
-				return liveHost.backendFor(thing, configValue.value.value);
+				return liveHost.backendFor(thing, readConfig());
 			};
 
 			const snap = self.writable<InspectorStateSnapshot>({
-				config: configValue.value.value,
+				config: DEFAULT_INSPECTOR_CONFIG,
 				sessions: [],
 				pausedAtSeq: null,
 				lastIngestedSeq: 0,
@@ -168,12 +190,13 @@ export default defineFacet((host) => {
 			const controlEvents = self.events<InspectorControlRequest>();
 
 			self.onLive(async (ctx) => {
-				const backend = hostRef.value?.backendFor(thing, configValue.value.value);
+				const currentConfig = readConfig();
+				const backend = hostRef.value?.backendFor(thing, currentConfig);
 				if (backend === undefined) {
 					await untilAborted(ctx);
 					return;
 				}
-				backend.syncConfig(configValue.value.value);
+				backend.syncConfig(currentConfig);
 				try {
 					snap.set(backend.snapshot());
 				} catch {

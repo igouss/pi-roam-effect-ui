@@ -60,6 +60,7 @@
             "docs"
             "domain"
             "examples"
+            "lint"
             "biome.json"
             "tsconfig.json"
             "flake.nix"

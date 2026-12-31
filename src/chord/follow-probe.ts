@@ -111,34 +111,22 @@ export function createFollowProbe(host: HoldingHost): FollowProbe {
 		}
 
 		let remaining = candidates.filter((m) => !probe.knownNonFollowable.has(m));
-		if (remaining.length > 0 && knownSubset.length === 0) {
-			try {
-				const ref = host.hold(Type, params, BACKGROUND_CONTEXT, {
-					follow: remaining as never,
-				});
-				for (const m of remaining) {
-					markFollowable(Type, m);
-				}
-				return { ref, followed: new Set(remaining) };
-			} catch (error) {
-				if (!namesNoFollowedMember(error)) throw error;
-				const culprit = parseInvalidMember(error, remaining);
-				if (culprit !== undefined) {
+		if (knownSubset.length === 0) {
+			while (remaining.length > 0) {
+				try {
+					const ref = host.hold(Type, params, BACKGROUND_CONTEXT, {
+						follow: remaining as never,
+					});
+					for (const m of remaining) {
+						markFollowable(Type, m);
+					}
+					return { ref, followed: new Set(remaining) };
+				} catch (error) {
+					if (!namesNoFollowedMember(error)) throw error;
+					const culprit = parseInvalidMember(error, remaining);
+					if (culprit === undefined) break;
 					markNonFollowable(Type, culprit);
 					remaining = remaining.filter((m) => m !== culprit);
-					if (remaining.length > 0) {
-						try {
-							const ref = host.hold(Type, params, BACKGROUND_CONTEXT, {
-								follow: remaining as never,
-							});
-							for (const m of remaining) {
-								markFollowable(Type, m);
-							}
-							return { ref, followed: new Set(remaining) };
-						} catch (retryError) {
-							if (!namesNoFollowedMember(retryError)) throw retryError;
-						}
-					}
 				}
 			}
 		}
@@ -230,8 +218,7 @@ export function createFollowProbe(host: HoldingHost): FollowProbe {
 }
 
 interface HydratedPinRecord {
-	readonly source: HydratedHoldSource;
-	readonly token: symbol;
+	readonly pins: ReadonlyMap<symbol, HydratedHoldSource>;
 	readonly listeners: ReadonlySet<() => void>;
 }
 
@@ -246,6 +233,63 @@ export interface HydratedPinTable {
 	) => Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError> | undefined;
 }
 
+function hasAllMembers(pins: ReadonlyMap<symbol, HydratedHoldSource>, read: ReadonlyArray<string>): boolean {
+	if (pins.size === 0) return false;
+	return read.every((member) => {
+		for (const source of pins.values()) {
+			if (Object.hasOwn(source.data, member)) return true;
+		}
+		return false;
+	});
+}
+
+function mergeHydratedSource(pins: ReadonlyMap<symbol, HydratedHoldSource>): HydratedHoldSource {
+	const data: Record<string, unknown> = {};
+	const can: Record<string, unknown> = {};
+	let plain: Record<string, unknown> | undefined;
+	for (const source of pins.values()) {
+		Object.assign(can, source.can);
+		if (source.plain !== undefined) {
+			plain = { ...(plain ?? {}), ...source.plain };
+		}
+	}
+	// Expose lazy getters for `data` so `Object.hasOwn` checks never touch unused members on Pi Roam's ReadTracker Proxy.
+	const seenKeys = new Set<string>();
+	const ordered = [...pins.values()].reverse();
+	for (const source of ordered) {
+		for (const key of Object.keys(source.data)) {
+			if (seenKeys.has(key)) continue;
+			seenKeys.add(key);
+			Object.defineProperty(data, key, {
+				enumerable: true,
+				configurable: true,
+				get: () => source.data[key],
+			});
+		}
+	}
+	return plain !== undefined ? { data, can, plain } : { data, can };
+}
+
+export function validateHydratedHoldSource(source: unknown, operation: string): asserts source is HydratedHoldSource {
+	if (typeof source !== "object" || source === null || Array.isArray(source)) {
+		throw new TypeError(`PiChord.${operation}: expected a HydratedHoldSource object.`);
+	}
+	const rec = source as { readonly data?: unknown; readonly can?: unknown };
+	if (typeof rec.data !== "object" || rec.data === null || Array.isArray(rec.data)) {
+		throw new TypeError(`PiChord.${operation}: expected source.data to be a non-null object.`);
+	}
+	if (typeof rec.can !== "object" || rec.can === null || Array.isArray(rec.can)) {
+		throw new TypeError(`PiChord.${operation}: expected source.can to be a non-null object.`);
+	}
+	for (const [tick, cap] of Object.entries(rec.can)) {
+		if (cap !== undefined && (typeof cap !== "object" || cap === null || Array.isArray(cap))) {
+			throw new TypeError(
+				`PiChord.${operation}: expected can["${tick}"] to be a tick-narrowed capability object (or undefined), got ${typeof cap}. Pass props.held (not a boolean ChordReadSnapshot.can map).`,
+			);
+		}
+	}
+}
+
 export function createHydratedPinTable(): HydratedPinTable {
 	const hydratedPins = new WeakMap<Contract, StateRef<ReadonlyMap<string, HydratedPinRecord>>>();
 
@@ -258,18 +302,32 @@ export function createHydratedPinTable(): HydratedPinTable {
 	};
 
 	const readHydratedSnapshot = <TData, TTick extends string>(
-		source: HydratedHoldSource,
+		pins: ReadonlyMap<symbol, HydratedHoldSource>,
 		read: ReadonlyArray<string>,
 		declaredTicks: ReadonlyArray<string>,
 	): ChordReadSnapshot<TData, TTick> => {
+		const ordered = [...pins.values()].reverse();
 		const data: Record<string, unknown> = {};
 		for (const member of read) {
-			data[member] = source.data[member];
+			let picked = false;
+			for (const source of ordered) {
+				if (Object.hasOwn(source.data, member)) {
+					const val = source.data[member];
+					if (!picked) {
+						data[member] = val;
+						picked = true;
+					}
+				}
+			}
+		}
+		const mergedCan: Record<string, unknown> = {};
+		for (const source of pins.values()) {
+			Object.assign(mergedCan, source.can);
 		}
 		const can: Record<string, boolean> = {};
-		const ticks = declaredTicks.length > 0 ? declaredTicks : Object.keys(source.can);
+		const ticks = declaredTicks.length > 0 ? declaredTicks : Object.keys(mergedCan);
 		for (const tick of ticks) {
-			can[tick] = source.can[tick] !== undefined;
+			can[tick] = mergedCan[tick] !== undefined;
 		}
 		return {
 			data: data as TData,
@@ -279,6 +337,7 @@ export function createHydratedPinTable(): HydratedPinTable {
 
 	return {
 		pin: (Type, params, initial) => {
+			validateHydratedHoldSource(initial, "pinHydrated");
 			const key = paramsKey(params);
 			const token = Symbol("HydratedHoldPin");
 			const mapRef = getHydratedMapRef(Type);
@@ -286,42 +345,62 @@ export function createHydratedPinTable(): HydratedPinTable {
 				mapRef,
 				(map): readonly [readonly (() => void)[], ReadonlyMap<string, HydratedPinRecord>] => {
 					const existing = map.get(key);
+					const pins = new Map(existing?.pins ?? []);
+					pins.set(token, initial);
 					const listeners = existing?.listeners ?? new Set<() => void>();
 					const next = new Map(map);
-					next.set(key, { source: initial, token, listeners });
+					next.set(key, { pins, listeners });
 					return [[...listeners], next];
 				},
 			);
 			for (const notify of listenersToNotify) notify();
 			return {
 				update: (nextSource) => {
+					validateHydratedHoldSource(nextSource, "pinHydrated.update");
 					const toNotify = modifyState(
 						mapRef,
 						(map): readonly [readonly (() => void)[], ReadonlyMap<string, HydratedPinRecord>] => {
 							const current = map.get(key);
-							if (current === undefined || current.token !== token) return [[], map];
+							if (current === undefined || !current.pins.has(token)) return [[], map];
+							const pins = new Map(current.pins);
+							pins.set(token, nextSource);
 							const next = new Map(map);
-							next.set(key, { ...current, source: nextSource });
+							next.set(key, { ...current, pins });
 							return [[...current.listeners], next];
 						},
 					);
 					for (const notify of toNotify) notify();
 				},
 				unpin: () => {
-					modifyState(mapRef, (map): readonly [undefined, ReadonlyMap<string, HydratedPinRecord>] => {
-						const current = map.get(key);
-						if (current === undefined || current.token !== token) return [undefined, map];
-						const next = new Map(map);
-						next.delete(key);
-						return [undefined, next];
-					});
+					const toNotify = modifyState(
+						mapRef,
+						(map): readonly [readonly (() => void)[], ReadonlyMap<string, HydratedPinRecord>] => {
+							const current = map.get(key);
+							if (current === undefined || !current.pins.has(token)) return [[], map];
+							const pins = new Map(current.pins);
+							pins.delete(token);
+							const next = new Map(map);
+							if (pins.size === 0) {
+								next.delete(key);
+								return [[], next];
+							}
+							next.set(key, { ...current, pins });
+							return [[...current.listeners], next];
+						},
+					);
+					for (const notify of toNotify) notify();
 				},
 			};
 		},
 		get: (Type, params) => {
 			const mapRef = hydratedPins.get(Type);
 			if (mapRef === undefined) return undefined;
-			return getState(mapRef).get(paramsKey(params))?.source;
+			const record = getState(mapRef).get(paramsKey(params));
+			if (record === undefined || record.pins.size === 0) return undefined;
+			if (record.pins.size === 1) {
+				return record.pins.values().next().value;
+			}
+			return mergeHydratedSource(record.pins);
 		},
 		watch: <C extends Contract, TData, TTick extends string>(
 			Type: C,
@@ -333,35 +412,61 @@ export function createHydratedPinTable(): HydratedPinTable {
 			const hydratedKey = paramsKey(params);
 			if (hydratedMapRef === undefined) return undefined;
 			const existingPin = getState(hydratedMapRef).get(hydratedKey);
-			if (existingPin === undefined || !read.every((member) => Object.hasOwn(existingPin.source.data, member))) {
+			if (existingPin === undefined || !hasAllMembers(existingPin.pins, read)) {
 				return undefined;
 			}
 			return Stream.callback<ChordReadSnapshot<TData, TTick>, ChordQueryError>((queue) =>
 				Effect.gen(function* () {
+					const lastRef = makeState<
+						| { readonly values: ReadonlyArray<unknown>; readonly can: Readonly<Record<string, boolean>> }
+						| undefined
+					>(undefined);
 					const emit = () => {
-						const pin = getState(hydratedMapRef).get(hydratedKey);
-						if (pin === undefined) return;
-						Queue.offerUnsafe(queue, readHydratedSnapshot<TData, TTick>(pin.source, read, declaredTicks));
+						const record = getState(hydratedMapRef).get(hydratedKey);
+						if (record === undefined || record.pins.size === 0) return;
+						const next = readHydratedSnapshot<TData, TTick>(record.pins, read, declaredTicks);
+						const nextData = next.data as Record<string, unknown>;
+						const nextValues = read.map((member) => nextData[member]);
+						const nextCan = next.can as Readonly<Record<string, boolean>>;
+						const shouldEmit = modifyState(lastRef, (prev) => {
+							if (prev !== undefined) {
+								const sameValues =
+									prev.values.length === nextValues.length &&
+									nextValues.every((v, i) => Object.is(v, prev.values[i]));
+								if (sameValues) {
+									const prevKeys = Object.keys(prev.can);
+									const nextKeys = Object.keys(nextCan);
+									const sameCan =
+										prevKeys.length === nextKeys.length &&
+										nextKeys.every((k) => Object.hasOwn(prev.can, k) && prev.can[k] === nextCan[k]);
+									if (sameCan) return [false, prev] as const;
+								}
+							}
+							return [true, { values: nextValues, can: nextCan }] as const;
+						});
+						if (shouldEmit) {
+							Queue.offerUnsafe(queue, next);
+						}
 					};
 					updateState(hydratedMapRef, (map) => {
-						const pin = map.get(hydratedKey);
-						if (pin === undefined) return map;
-						const listeners = new Set(pin.listeners);
+						const record = map.get(hydratedKey);
+						if (record === undefined) return map;
+						const listeners = new Set(record.listeners);
 						listeners.add(emit);
 						const next = new Map(map);
-						next.set(hydratedKey, { ...pin, listeners });
+						next.set(hydratedKey, { ...record, listeners });
 						return next;
 					});
 					emit();
 					yield* Effect.addFinalizer(() =>
 						Effect.sync(() => {
 							updateState(hydratedMapRef, (map) => {
-								const pin = map.get(hydratedKey);
-								if (pin === undefined || !pin.listeners.has(emit)) return map;
-								const listeners = new Set(pin.listeners);
+								const record = map.get(hydratedKey);
+								if (record === undefined || !record.listeners.has(emit)) return map;
+								const listeners = new Set(record.listeners);
 								listeners.delete(emit);
 								const next = new Map(map);
-								next.set(hydratedKey, { ...pin, listeners });
+								next.set(hydratedKey, { ...record, listeners });
 								return next;
 							});
 						}),

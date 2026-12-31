@@ -255,7 +255,7 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 						.watch(withAbortSignal(stop.signal, BACKGROUND_CONTEXT))
 						.then((handle) => {
 							if (stop.signal.aborted || getState(cursorRef)._tag !== "Open") {
-								void handle.stop();
+								void handle.stop().catch(() => {});
 								return;
 							}
 							handle.start(async (call) => {
@@ -305,7 +305,7 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 				.watch(withAbortSignal(stopController.signal, BACKGROUND_CONTEXT))
 				.then((handle) => {
 					if (stopController.signal.aborted || getState(cursorRef)._tag !== "Open") {
-						void handle.stop();
+						void handle.stop().catch(() => {});
 						return;
 					}
 					const onClosed = () => {

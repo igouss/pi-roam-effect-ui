@@ -1,0 +1,5 @@
+language js
+
+`Effect.never` as $match where {
+	register_diagnostic(span=$match, message="Do not use parked Effect.never fibers; use Scope.addFinalizer on the owning Scope instead.", severity="error")
+}

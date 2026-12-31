@@ -6,89 +6,136 @@
 // - `mountIsland` engine driving dynamic inline React portals
 // Zero `Effect`/`Schema`/`Kit` namespace curation bags, zero module globals.
 
-import type { Host, PiRoamPrincipal, Principal } from "@earendil-works/pi-roam/v1";
-import type { Links, ViewRoute } from "@earendil-works/pi-roam/v1/web";
+import {
+	BACKGROUND_CONTEXT,
+	type Contract,
+	type Host,
+	type ParamsOf,
+	type PiRoamPrincipal,
+	type Principal,
+	reportWarning,
+} from "@earendil-works/pi-roam/v1";
+import type { ViewRoute } from "@earendil-works/pi-roam/v1/web";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
-import type * as Component from "effect/ui/Component";
+import * as Component from "effect/ui/Component";
 import * as BrowserHost from "effect/ui/html/BrowserHost";
 import type * as Html from "effect/ui/html/Html";
+import * as MessageLog from "effect/ui/MessageLog";
 import * as Query from "effect/ui/Query";
 import type * as Renderer from "effect/ui/Renderer";
 import type * as View from "effect/ui/View";
 import { messages } from "../plugins/effect-ui/messages.ts";
-import { makePiChord, PiChord, type PiChordService } from "./chord.ts";
+import { type HydratedHoldPin, PiChord, PiChordLive, paramsKey } from "./chord.ts";
 import { renderChordError } from "./errors.ts";
 import { UiPrimitives } from "./kit/primitives.ts";
-import { createPortalRegistry, PortalRegistryLayer, type PortalRegistryService } from "./portal.ts";
+import type {
+	EffectUiPlatformApi,
+	HostTierServices,
+	IslandHydrationPayload,
+	IslandServices,
+	LiveHostTier,
+	MountedIslandHandle,
+	MountIslandOptions,
+} from "./platform-types.ts";
+import { PortalRegistry, PortalRegistryLive } from "./portal.ts";
 import { StandardQueriesLayer } from "./query.ts";
-import {
-	createPiPaneVisibility,
-	createPiViewport,
-	PiPaneVisibilityLayer,
-	PiViewportLayer,
-} from "./services/environment.ts";
-import { type PiHost, PiHostLayer } from "./services/host.ts";
-import { createPiI18n, type PiI18n, PiI18nLayer, type PiI18nService } from "./services/i18n.ts";
+import { ExtraStandardQueriesLayer } from "./query-lists.ts";
+import { PiConnection, PiConnectionLive, PiQueryConnectivityLive } from "./services/connection.ts";
+import { PiPaneVisibility, PiPaneVisibilityLive, PiViewport, PiViewportLive } from "./services/environment.ts";
+import { PiHostLayer } from "./services/host.ts";
+import { PiI18n, PiI18nLive } from "./services/i18n.ts";
 import { makePiLinksLayer } from "./services/links.ts";
 import {
-	createDebugSinkHub,
-	type DebugSinkHub,
+	DebugSinkHub,
+	DebugSinkHubLive,
+	type DebugSinkHubService,
 	type EffectUiDebugSink,
-	PiControllablesLayer,
-	PiMessageLogLayer,
 } from "./services/logging.ts";
-import { createPiRoute, PiRouteLayer } from "./services/route.ts";
-import { createPiSlots, type PiSlots, PiSlotsLayer, type PiSlotsService } from "./services/slots.ts";
+import { PiRoute, PiRouteLive } from "./services/route.ts";
+import { PiSlots, PiSlotsLive } from "./services/slots.ts";
+import { PiTheme, PiThemeLive } from "./services/theme.ts";
 import { getState, makeState, modifyState } from "./state.ts";
 
-/** Page-wide shared tier explicitly created for a Chord `Host`. */
-export interface LiveHostTier {
-	readonly host: Host<Principal>;
-	readonly chord: PiChordService;
-	readonly atomRegistry: AtomRegistry.AtomRegistry;
-	readonly i18n: PiI18nService;
-	readonly slots: PiSlotsService;
-	readonly debugHub: DebugSinkHub;
-	readonly layer: Layer.Layer<HostTierServices>;
-	readonly setDebugSinks: (sinks: ReadonlyArray<EffectUiDebugSink>) => void;
-	readonly markReload: () => void;
-	readonly dispose: () => void;
-}
+export type {
+	AnyMountableEffectComponent,
+	ComponentEventsOf,
+	ComponentMsgOf,
+	ComponentPropsOf,
+	EffectComponentAccepting,
+	EffectUiPlatformApi,
+	HostTierServices,
+	IslandExtraLayer,
+	IslandHydrationPayload,
+	IslandServices,
+	LiveHostTier,
+	MountedIslandHandle,
+	MountIslandOptions,
+	StandardQueriesServices,
+} from "./platform-types.ts";
 
 type HostTierLifecycle = "Active" | "Disposed";
 
 export function createHostTier(host: Host<Principal>): LiveHostTier {
 	const typedHost = host as unknown as Host<PiRoamPrincipal>;
-	const chord = makePiChord(host);
-	const atomRegistry = AtomRegistry.make();
-	const i18n = createPiI18n(typedHost, atomRegistry);
-	const slots = createPiSlots(typedHost, atomRegistry);
-	const debugHub = createDebugSinkHub({
-		prefix: "igouss.effect-ui",
-	});
+	const tierScope = Effect.runSync(Scope.make());
 	const lifecycleRef = makeState<HostTierLifecycle>("Active");
 
-	const layer: Layer.Layer<HostTierServices> = Layer.mergeAll(
-		PiHostLayer(typedHost),
-		Layer.succeed(PiChord, chord),
-		PiI18nLayer(i18n),
-		PiSlotsLayer(slots),
-		Layer.succeed(AtomRegistry.AtomRegistry, atomRegistry),
+	const isNode = typeof globalThis.process === "object" && typeof globalThis.process?.versions?.node === "string";
+	const baseRootLayer = Layer.mergeAll(PiHostLayer(typedHost), AtomRegistry.layer, Reactivity.layer);
+	const rootLayer = isNode
+		? Layer.merge(baseRootLayer, Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler()))
+		: baseRootLayer;
+	const queryProblemsLayer = Layer.succeed(Query.Problems, (problem) => {
+		reportWarning(`igouss.effect-ui query: ${problem.message}`, BACKGROUND_CONTEXT);
+	});
+	const platformServicesLayer = Layer.mergeAll(
+		PiChordLive(),
+		PiI18nLive(),
+		PiSlotsLive,
+		PiViewportLive(),
+		PiConnectionLive(),
+		PiThemeLive(),
+		DebugSinkHubLive({ prefix: "igouss.effect-ui" }),
+	).pipe(Layer.provideMerge(rootLayer));
+
+	const queryCacheLayer = Query.layer({ idleTimeToLive: "30 seconds" }).pipe(
+		Layer.provide(Layer.mergeAll(queryProblemsLayer, PiQueryConnectivityLive)),
 	);
+	const queriesLayer = Layer.mergeAll(queryCacheLayer, StandardQueriesLayer, ExtraStandardQueriesLayer);
+	const hostTierGraph: Layer.Layer<HostTierServices> = Layer.provideMerge(queriesLayer, platformServicesLayer);
+
+	const tierContext = Effect.runSync(Layer.buildWithScope(hostTierGraph, tierScope));
+	const chord = Context.get(tierContext, PiChord);
+	const atomRegistry = Context.get(tierContext, AtomRegistry.AtomRegistry);
+	const queryCache = Context.get(tierContext, Query.Cache);
+	const i18n = Context.get(tierContext, PiI18n);
+	const slots = Context.get(tierContext, PiSlots);
+	const viewport = Context.get(tierContext, PiViewport);
+	const connection = Context.get(tierContext, PiConnection);
+	const theme = Context.get(tierContext, PiTheme);
+	const debugHub = Context.get(tierContext, DebugSinkHub);
+	const layer: Layer.Layer<HostTierServices> = Layer.succeedContext(tierContext);
 
 	return {
 		host,
 		chord,
 		atomRegistry,
+		queryCache,
 		i18n,
 		slots,
+		viewport,
+		connection,
+		theme,
 		debugHub,
 		layer,
 		setDebugSinks: (sinks) => {
@@ -105,59 +152,9 @@ export function createHostTier(host: Host<Principal>): LiveHostTier {
 				"Disposed",
 			]);
 			if (!shouldDispose) return;
-			Effect.runFork(chord.drain());
-			i18n.dispose();
-			slots.dispose();
-			debugHub.dispose();
-			atomRegistry.dispose();
+			Effect.runFork(Scope.close(tierScope, Exit.void));
 		},
 	};
-}
-
-/** Loose structural type for Effect UI components mounted across the registry boundary. */
-// biome-ignore lint/suspicious/noExplicitAny: cross-plugin registry boundary accepts any component shape
-type AnyMountableEffectComponentFull = Component.Members<any, any, any, any, any, any, any, any>;
-// biome-ignore lint/suspicious/noExplicitAny: cross-plugin registry boundary accepts any component shape
-type AnyMountableEffectComponentNoError = Component.Members<any, any, any, never, any, any, any, any>;
-export type AnyMountableEffectComponent = AnyMountableEffectComponentFull | AnyMountableEffectComponentNoError;
-
-/** Services supplied by the page-wide `LiveHostTier`. */
-export type HostTierServices = PiHost | PiChord | PiI18n | PiSlots | AtomRegistry.AtomRegistry;
-
-/** Extra Effect Layer accepted by `mountIsland`, `<EffectIsland />`, and `registerThingPage`. */
-// biome-ignore lint/suspicious/noExplicitAny: accepts typed Query/Command layers providing arbitrary services over HostTierServices
-export type IslandExtraLayer = Layer.Layer<any, never, HostTierServices>;
-
-/** Options passed by `<EffectIsland />` into `platform.mountIsland`. */
-export interface MountIslandOptions {
-	readonly tier: LiveHostTier;
-	readonly container: HTMLElement;
-	readonly component: AnyMountableEffectComponent;
-	readonly props: unknown;
-	readonly key: string;
-	readonly getLinks: () => Links;
-	readonly initialRoute?: ViewRoute<unknown> | undefined;
-	readonly initialNarrow?: boolean | undefined;
-	readonly initialPaneShown?: boolean | undefined;
-	readonly onEmit?: ((event: unknown) => void) | undefined;
-	readonly extraLayer?: IslandExtraLayer | undefined;
-	readonly fallback?:
-		| ((
-				failure: AsyncResult.Failure<never, unknown>,
-				h: View.Helper<never, Record<string, never>> & View.Tags<Html.Elements, never>,
-		  ) => View.Content<never, never>)
-		| undefined;
-}
-
-/** Imperative handle returned by `mountIsland` to `<EffectIsland />`. */
-export interface MountedIslandHandle {
-	readonly portals: PortalRegistryService;
-	readonly setProps: (nextProps: unknown) => void;
-	readonly send: (message: unknown) => void;
-	readonly setNarrow: (narrow: boolean) => void;
-	readonly setPaneShown: (shown: boolean) => void;
-	readonly setRoute: (route: ViewRoute<unknown>) => void;
-	readonly dispose: () => void;
 }
 
 type IslandHandleState =
@@ -171,6 +168,8 @@ type IslandHandleState =
 			readonly root: Renderer.Root<unknown, unknown, unknown>;
 	  }
 	| { readonly _tag: "Closed" };
+
+const NOOP_CONTROLLABLES: BrowserHost.Controllables = { register: () => () => {} };
 
 const DEFAULT_NO_ROUTE: ViewRoute<unknown> = {
 	value: undefined,
@@ -201,45 +200,87 @@ function makeDefaultFallback(tier: LiveHostTier) {
  */
 export function mountIsland(options: MountIslandOptions): MountedIslandHandle {
 	const { tier } = options;
-	const portals = createPortalRegistry();
-	const viewport = createPiViewport({
-		initial: options.initialNarrow,
-		registry: tier.atomRegistry,
-	});
-	const paneVisibility = createPiPaneVisibility(options.initialPaneShown ?? true, tier.atomRegistry);
-	const routeService = createPiRoute<unknown>(options.initialRoute ?? DEFAULT_NO_ROUTE, tier.atomRegistry);
+	if (options.initialNarrow !== undefined) {
+		tier.viewport.setNarrow(options.initialNarrow);
+	}
 
-	const extraWithTier =
-		options.extraLayer !== undefined
-			? (options.extraLayer as Layer.Layer<unknown>).pipe(Layer.provide(tier.layer))
-			: undefined;
-
-	const baseLayers: Layer.Layer<unknown> = Layer.mergeAll(
-		tier.layer,
-		StandardQueriesLayer.pipe(Layer.provide(tier.layer)),
-		Query.layer({ idleTimeToLive: "30 seconds" }),
-		PortalRegistryLayer(portals),
-		PiViewportLayer(viewport),
-		PiPaneVisibilityLayer(paneVisibility),
+	const islandOnlyLayer = Layer.mergeAll(
+		PortalRegistryLive,
+		PiPaneVisibilityLive(options.initialPaneShown ?? true),
 		makePiLinksLayer(options.getLinks),
-		PiRouteLayer(routeService),
-		PiMessageLogLayer(tier.debugHub),
-		PiControllablesLayer(tier.debugHub),
-		...(extraWithTier !== undefined ? [extraWithTier] : []),
-	) as unknown as Layer.Layer<unknown>;
+		PiRouteLive<unknown>(options.initialRoute ?? DEFAULT_NO_ROUTE),
+	);
+	const islandBaseLayer: Layer.Layer<IslandServices> = Layer.provideMerge(islandOnlyLayer, tier.layer);
 
 	const scope = Effect.runSync(Scope.make());
+	const islandContext = Effect.runSync(Layer.buildWithScope(islandBaseLayer, scope));
+	const portals = Context.get(islandContext, PortalRegistry);
+	const paneVisibility = Context.get(islandContext, PiPaneVisibility);
+	const routeService = Context.get(islandContext, PiRoute);
+
 	const stateRef = makeState<IslandHandleState>({
 		_tag: "Mounting",
 		pendingProps: Option.none(),
 		pendingMessages: [],
 	});
 
+	type ActivePin = {
+		readonly contract: Contract;
+		readonly key: string;
+		readonly pin: HydratedHoldPin;
+	};
+	const pinRef = makeState<ActivePin | undefined>(
+		options.hydrate !== undefined
+			? {
+					contract: options.hydrate.contract,
+					key: paramsKey(options.hydrate.params),
+					pin: tier.chord.pinHydrated(
+						options.hydrate.contract,
+						options.hydrate.params as ParamsOf<Contract>,
+						options.hydrate.held,
+					),
+				}
+			: undefined,
+	);
+
+	const setHydration = (next: IslandHydrationPayload | undefined): void => {
+		if (getState(stateRef)._tag === "Closed") return;
+		const current = getState(pinRef);
+		if (next === undefined) {
+			if (current !== undefined) {
+				modifyState(pinRef, () => [undefined, undefined]);
+				current.pin.unpin();
+			}
+			return;
+		}
+		const nextKey = paramsKey(next.params);
+		if (current !== undefined && current.contract === next.contract && current.key === nextKey) {
+			current.pin.update(next.held);
+			return;
+		}
+		const createdPin = tier.chord.pinHydrated(next.contract, next.params as ParamsOf<Contract>, next.held);
+		const old = modifyState(pinRef, (prev): readonly [ActivePin | undefined, ActivePin | undefined] => [
+			prev,
+			{ contract: next.contract, key: nextKey, pin: createdPin },
+		]);
+		old?.pin.unpin();
+	};
+
 	const fallback = options.fallback ?? makeDefaultFallback(tier);
 
-	const mountProgram = BrowserHost.mountEffect(
+	// Bind the page-wide `Query.Cache` (connected to Pi Roam's `/chord` `PageConnection`,
+	// `reportWarning` problems sink, and `Reactivity.Reactivity`) and any caller-supplied
+	// `extraLayer` directly onto the root component via `Component.provide(...)` so
+	// Effect UI keeps `extraLayer`'s `Scope` (and `Query.Service.toLayer` builds) alive
+	// for the island's entire lifetime instead of closing them in a temporary `Effect.scoped`.
+	const sharedCacheLayer = Layer.succeed(Query.Cache, Context.get(islandContext, Query.Cache));
+	const rootProvidedLayer =
+		options.extraLayer !== undefined ? Layer.merge(sharedCacheLayer, options.extraLayer) : sharedCacheLayer;
+	const boundComponent = Component.provide(options.component as never, rootProvidedLayer);
+
+	const baseMount = BrowserHost.mountEffect(
 		// biome-ignore lint/suspicious/noExplicitAny: cross-plugin registry boundary accepts any component shape
-		options.component as unknown as Component.Members<any, any, any, any, unknown, any, any, any>,
+		boundComponent as unknown as Component.Members<any, any, any, any, unknown, any, any, any>,
 		options.props as never,
 		options.container,
 		{
@@ -248,8 +289,16 @@ export function mountIsland(options: MountIslandOptions): MountedIslandHandle {
 			onEmit: options.onEmit,
 			fallback,
 		},
-	).pipe(
-		Effect.provide(baseLayers),
+	);
+	const effectiveMountContext =
+		options.inspect === false
+			? islandContext.pipe(
+					Context.add(MessageLog.MessageLog, MessageLog.noop),
+					Context.add(BrowserHost.Controllables, NOOP_CONTROLLABLES),
+				)
+			: islandContext;
+	const providedMount = baseMount.pipe(Effect.provide(effectiveMountContext));
+	const mountProgram = providedMount.pipe(
 		Effect.tap((mounted) =>
 			Effect.sync(() => {
 				const root = mounted as unknown as Renderer.Root<unknown, unknown, unknown>;
@@ -306,6 +355,7 @@ export function mountIsland(options: MountIslandOptions): MountedIslandHandle {
 			);
 			root?.setProps(nextProps);
 		},
+		setHydration,
 		send: (message) => {
 			const root = modifyState(
 				stateRef,
@@ -319,7 +369,7 @@ export function mountIsland(options: MountIslandOptions): MountedIslandHandle {
 		},
 		setNarrow: (narrow) => {
 			if (getState(stateRef)._tag === "Closed") return;
-			viewport.setNarrow(narrow);
+			tier.viewport.setNarrow(narrow);
 		},
 		setPaneShown: (shown) => {
 			if (getState(stateRef)._tag === "Closed") return;
@@ -335,25 +385,14 @@ export function mountIsland(options: MountIslandOptions): MountedIslandHandle {
 				{ _tag: "Closed" },
 			]);
 			if (!shouldDispose) return;
-			portals.clear();
-			viewport.dispose();
-			paneVisibility.dispose();
-			routeService.dispose();
+			const activePin = modifyState(pinRef, (prev): readonly [ActivePin | undefined, ActivePin | undefined] => [
+				prev,
+				undefined,
+			]);
+			activePin?.pin.unpin();
 			Effect.runFork(Scope.close(scope, Exit.void));
 		},
 	};
-}
-
-/**
- * Slim v2 runtime API published on the `EffectUiPlatform` Chord Web Registry.
- * Holds ONLY page-wide singletons (`LiveHostTier` lifecycle & `mountIsland`).
- */
-export interface EffectUiPlatformApi {
-	readonly version: 2;
-	readonly createHostTier: typeof createHostTier;
-	readonly hostTierFor: (host: Host<Principal>) => LiveHostTier;
-	readonly disposeHostTier: (host: Host<Principal>) => void;
-	readonly mountIsland: typeof mountIsland;
 }
 
 export function createEffectUiPlatform(): EffectUiPlatformApi {
@@ -395,8 +434,22 @@ export function createEffectUiPlatform(): EffectUiPlatformApi {
 				removed.dispose();
 			}
 		},
+		dispose: () => {
+			const tiers = modifyState(
+				hostTiersRef,
+				(map): readonly [ReadonlyArray<LiveHostTier>, ReadonlyMap<object, LiveHostTier>] => [
+					[...map.values()],
+					new Map(),
+				],
+			);
+			for (const tier of tiers) {
+				tier.markReload();
+				tier.setDebugSinks([]);
+				tier.dispose();
+			}
+		},
 		mountIsland,
 	};
 }
 
-export type { EffectUiDebugSink, DebugSinkHub };
+export type { EffectUiDebugSink, DebugSinkHubService };

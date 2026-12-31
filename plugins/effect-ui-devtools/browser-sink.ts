@@ -1,12 +1,8 @@
-// Real CSP-safe browser DevTools sink for `igouss.effect-ui-devtools`.
-// - Buffers raw `MessageLog.Entry` history per session for `Controllable.pause` time-travel
-// - Encodes `MessageLog.WireEntry` frames off the update path via `MessageLog.makeEncoded`
-//   and streams batches to `EffectUiInspector.ingestWireBatch` when `streamingEnabled && recordingEnabled`
-// - Tracks mounted `BrowserHost.Controllable` roots per real Effect UI `root.session`
-// - Executes `show-entry`, `resume`, and `dispatch` control requests against live roots
-// Zero implicit globals, zero iframe srcdoc, zero inline styles, zero loopback ports.
+// Browser DevTools sink for `igouss.effect-ui-devtools`: buffers raw history,
+// encodes & replays `WireEntry` batches, and runs control requests over `/chord`.
 
 import { BACKGROUND_CONTEXT, type Context as ChordContext, type JsonValue } from "@earendil-works/pi-roam/v1";
+import * as Inspector from "@effect/ui-devtools/Inspector";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -16,14 +12,16 @@ import * as MessageLog from "effect/ui/MessageLog";
 import type { EffectUiDebugSink } from "../../src/services/logging.ts";
 import { getState, makeState, modifyState, updateState } from "../../src/state.ts";
 import { DEFAULT_INSPECTOR_CONFIG, type InspectorConfig, type InspectorControlRequest } from "./contract.ts";
+import {
+	createWebMcpBridge,
+	detectModelContext,
+	type ModelContextLike,
+	type WebMcpBridgeController,
+} from "./webmcp.ts";
 
 export interface InspectorStreamCapability {
 	readonly ingestWireBatch: (
-		input: {
-			readonly session: string;
-			readonly app?: string | undefined;
-			readonly batch: ReadonlyArray<JsonValue>;
-		},
+		input: { readonly session: string; readonly app?: string | undefined; readonly batch: ReadonlyArray<JsonValue> },
 		ctx: ChordContext,
 	) => Promise<{ readonly acceptedCount: number; readonly lastIngestedSeq: number }>;
 	readonly replyControlResult: (
@@ -56,6 +54,7 @@ export interface BrowserDevToolsSinkOptions {
 	readonly id?: string | undefined;
 	readonly app?: string | undefined;
 	readonly size?: number | undefined;
+	readonly modelContext?: ModelContextLike | undefined;
 }
 
 interface RawInstanceSnapshot {
@@ -71,14 +70,29 @@ interface SessionHistoryState {
 	readonly entries: ReadonlyArray<MessageLog.Entry>;
 	readonly floor: number;
 }
+type WireEntry = MessageLog.WireEntry;
+type WireBatchEntry = readonly [string, ReadonlyArray<WireEntry>];
+type ForwardPlan = {
+	readonly accepted: boolean;
+	readonly streamCap: InspectorStreamCapability | undefined;
+	readonly bySession: ReadonlyArray<WireBatchEntry>;
+};
+type ConnInfo = {
+	readonly sessions: ReadonlyArray<readonly [string, number | null]>;
+	readonly replay: ReadonlyArray<WireBatchEntry>;
+};
 
-interface SinkState {
-	readonly connection: BrowserDevToolsConnection;
-	readonly rootsBySession: ReadonlyMap<string, ReadonlySet<BrowserHost.Controllable>>;
-	readonly pausedBySession: ReadonlyMap<string, number>;
-	readonly historyBySession: ReadonlyMap<string, SessionHistoryState>;
-	readonly disposed: boolean;
-}
+type SinkState =
+	| {
+			readonly _tag: "Active";
+			readonly connection: BrowserDevToolsConnection;
+			readonly rootsBySession: ReadonlyMap<string, ReadonlySet<BrowserHost.Controllable>>;
+			readonly pausedBySession: ReadonlyMap<string, number>;
+			readonly historyBySession: ReadonlyMap<string, SessionHistoryState>;
+			readonly wireBySession: ReadonlyMap<string, ReadonlyArray<MessageLog.WireEntry>>;
+			readonly webMcp: WebMcpBridgeController | undefined;
+	  }
+	| { readonly _tag: "Disposed" };
 
 function applyRawEntry(
 	states: Map<number, RawInstanceSnapshot>,
@@ -141,14 +155,26 @@ export interface BrowserDevToolsSinkController {
 
 const DEFAULT_SINK_ID = "igouss.effect-ui-devtools";
 const DEFAULT_HISTORY_SIZE = 1_000;
+const MESSAGE_DECODERS = new WeakMap<object, (raw: unknown) => unknown>();
+
+function getMessageDecoder(schema: Schema.Top): (raw: unknown) => unknown {
+	const key = schema as unknown as object;
+	const cached = MESSAGE_DECODERS.get(key);
+	if (cached !== undefined) return cached;
+	const decode = Schema.decodeUnknownSync(Schema.toCodecJson(schema) as unknown as Schema.Codec<unknown, unknown>);
+	MESSAGE_DECODERS.set(key, decode);
+	return decode;
+}
 
 export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions): BrowserDevToolsSinkController {
 	const sinkId = options?.id ?? DEFAULT_SINK_ID;
 	const appName = options?.app ?? "pi-roam";
 	const maxSize = Math.max(1, options?.size ?? DEFAULT_HISTORY_SIZE);
 	const scope = Effect.runSync(Scope.make());
+	const localInspector = Inspector.make({ size: maxSize });
 
 	const stateRef = makeState<SinkState>({
+		_tag: "Active",
 		connection: {
 			config: DEFAULT_INSPECTOR_CONFIG,
 			streamCap: undefined,
@@ -156,8 +182,14 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 		rootsBySession: new Map(),
 		pausedBySession: new Map(),
 		historyBySession: new Map(),
-		disposed: false,
+		wireBySession: new Map(),
+		webMcp: undefined,
 	});
+
+	const isWebMcpRegistered = (): boolean => {
+		const state = getState(stateRef);
+		return state._tag === "Active" && state.webMcp?.isRegistered() === true;
+	};
 
 	const reportMeta = (
 		streamCap: InspectorStreamCapability | undefined,
@@ -173,7 +205,7 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 					app: appName,
 					connected,
 					...(pausedAtSeq !== undefined ? { pausedAtSeq } : {}),
-					webMcpRegistered: false,
+					webMcpRegistered: isWebMcpRegistered(),
 				},
 				BACKGROUND_CONTEXT,
 			)
@@ -182,7 +214,7 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 
 	const recordRaw = (entry: MessageLog.Entry): void => {
 		updateState(stateRef, (state) => {
-			if (state.disposed) return state;
+			if (state._tag !== "Active") return state;
 			const prev = state.historyBySession.get(entry.session) ?? {
 				base: new Map(),
 				entries: [],
@@ -214,23 +246,52 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 		});
 	};
 
-	const forwardWireBatch = (batch: ReadonlyArray<MessageLog.WireEntry>): Effect.Effect<void> =>
-		Effect.sync(() => {
-			const state = getState(stateRef);
-			if (state.disposed) return;
-			const { config, streamCap } = state.connection;
-			if (streamCap === undefined || !config.recordingEnabled || !config.streamingEnabled) return;
+	const capWire = (prev: ReadonlyArray<WireEntry>, add: ReadonlyArray<WireEntry>) => {
+		const merged = [...prev, ...add];
+		if (merged.length <= maxSize) return merged;
+		return merged[0]?._tag === "SessionStarted"
+			? [merged[0], ...merged.slice(-(maxSize - 1))]
+			: merged.slice(-maxSize);
+	};
 
-			const bySession = new Map<string, Array<JsonValue>>();
-			for (const frame of batch) {
-				const list = bySession.get(frame.session) ?? [];
-				list.push(frame as unknown as JsonValue);
-				bySession.set(frame.session, list);
-			}
-			for (const [session, frames] of bySession) {
-				void streamCap
-					.ingestWireBatch({ session, app: appName, batch: frames }, BACKGROUND_CONTEXT)
-					.catch(() => {});
+	const sendWireFrames = (
+		streamCap: InspectorStreamCapability,
+		session: string,
+		frames: ReadonlyArray<WireEntry>,
+	): void => {
+		if (frames.length === 0) return;
+		const batch = frames as unknown as ReadonlyArray<JsonValue>;
+		void streamCap.ingestWireBatch({ session, app: appName, batch }, BACKGROUND_CONTEXT).catch(() => {});
+	};
+
+	const forwardWireBatch = (batch: ReadonlyArray<WireEntry>): Effect.Effect<void> =>
+		Effect.sync(() => {
+			if (batch.length === 0) return;
+			const plan = modifyState(stateRef, (state): readonly [ForwardPlan, SinkState] => {
+				if (state._tag !== "Active" || !state.connection.config.recordingEnabled) {
+					return [{ accepted: false, streamCap: undefined, bySession: [] }, state];
+				}
+				const grouped = new Map<string, Array<WireEntry>>();
+				for (const frame of batch) {
+					const list = grouped.get(frame.session);
+					if (list !== undefined) list.push(frame);
+					else grouped.set(frame.session, [frame]);
+				}
+				const nextWire = new Map(state.wireBySession);
+				for (const [s, frames] of grouped) nextWire.set(s, capWire(nextWire.get(s) ?? [], frames));
+				return [
+					{
+						accepted: true,
+						streamCap: state.connection.config.streamingEnabled ? state.connection.streamCap : undefined,
+						bySession: [...grouped.entries()],
+					},
+					{ ...state, wireBySession: nextWire },
+				];
+			});
+			if (!plan.accepted) return;
+			localInspector.ingest(batch);
+			if (plan.streamCap !== undefined) {
+				for (const [s, frames] of plan.bySession) sendWireFrames(plan.streamCap, s, frames);
 			}
 		});
 
@@ -239,7 +300,9 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 	);
 
 	const stateAt = (session: string, seq: number): ((path: string) => BrowserHost.Recorded | undefined) | undefined => {
-		const history = getState(stateRef).historyBySession.get(session);
+		const state = getState(stateRef);
+		if (state._tag !== "Active") return undefined;
+		const history = state.historyBySession.get(session);
 		if (history === undefined || seq <= history.floor) return undefined;
 		const folded = new Map(history.base);
 		let foundTarget = false;
@@ -268,10 +331,10 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 		id: sinkId,
 		messageLog: {
 			get enabled() {
-				return !getState(stateRef).disposed;
+				return getState(stateRef)._tag === "Active";
 			},
 			record: (entry) => {
-				if (getState(stateRef).disposed) return;
+				if (getState(stateRef)._tag !== "Active") return;
 				recordRaw(entry);
 				encodedLog.record(entry);
 			},
@@ -279,7 +342,7 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 		controllables: {
 			register: (root) => {
 				const added = modifyState(stateRef, (state) => {
-					if (state.disposed) return [{ first: false, streamCap: undefined }, state] as const;
+					if (state._tag !== "Active") return [{ first: false, streamCap: undefined }, state] as const;
 					const nextMap = new Map(state.rootsBySession);
 					const existing = new Set(nextMap.get(root.session) ?? []);
 					const first = existing.size === 0;
@@ -296,7 +359,7 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 
 				return () => {
 					const removed = modifyState(stateRef, (state) => {
-						if (state.disposed) return [{ last: false, streamCap: undefined }, state] as const;
+						if (state._tag !== "Active") return [{ last: false, streamCap: undefined }, state] as const;
 						const existing = state.rootsBySession.get(root.session);
 						if (existing === undefined || !existing.has(root)) {
 							return [{ last: false, streamCap: undefined }, state] as const;
@@ -325,28 +388,143 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 		},
 	};
 
-	const setConnection = (next: BrowserDevToolsConnection): void => {
-		const info = modifyState(
-			stateRef,
-			(state): readonly [ReadonlyArray<readonly [string, number | null]>, SinkState] => {
-				if (state.disposed) return [[], state];
-				const prevCap = state.connection.streamCap;
-				const sessionsToAnnounce =
-					next.streamCap !== undefined && next.streamCap !== prevCap ? [...state.rootsBySession.keys()] : [];
-				return [
-					sessionsToAnnounce.map((s) => [s, state.pausedBySession.get(s) ?? null] as const),
-					{ ...state, connection: next },
-				];
+	const setPaused = (session: string, seq: number | null): void => {
+		updateState(stateRef, (cur) => {
+			if (cur._tag !== "Active" || (seq === null && !cur.pausedBySession.has(session))) return cur;
+			const nextPaused = new Map(cur.pausedBySession);
+			if (seq === null) nextPaused.delete(session);
+			else nextPaused.set(session, seq);
+			return { ...cur, pausedBySession: nextPaused };
+		});
+	};
+
+	const executeLocalControl = async (
+		request: Omit<InspectorControlRequest, "id" | "createdAt">,
+	): Promise<JsonValue> => {
+		const state = getState(stateRef);
+		if (state._tag !== "Active") throw new Error("Browser DevTools sink is disposed.");
+		const roots = [...(state.rootsBySession.get(request.session) ?? [])];
+		if (roots.length === 0) {
+			throw new Error(`Session "${request.session}" has no mounted root on this page.`);
+		}
+		const streamCap = state.connection.streamCap;
+		switch (request.kind) {
+			case "show-entry": {
+				if (request.seq === undefined) throw new Error("show-entry requires a seq.");
+				const stateFn = stateAt(request.session, request.seq);
+				if (stateFn === undefined) {
+					throw new Error(`Entry #${request.seq} is not retained in browser history.`);
+				}
+				const fellBack: string[] = [];
+				const fallbacks: string[] = [];
+				const skipped: string[] = [];
+				for (const root of roots) {
+					const painted = await Effect.runPromise(root.pause(stateFn));
+					fellBack.push(...painted.fellBack);
+					fallbacks.push(...painted.fallbacks);
+					skipped.push(...painted.skipped);
+				}
+				setPaused(request.session, request.seq);
+				reportMeta(streamCap, request.session, true, request.seq);
+				return { fellBack, fallbacks, skipped };
+			}
+			case "resume": {
+				for (const root of roots) {
+					await Effect.runPromise(root.resume);
+				}
+				setPaused(request.session, null);
+				reportMeta(streamCap, request.session, true, null);
+				return { resumed: true };
+			}
+			case "dispatch": {
+				if (request.instance === undefined) throw new Error("dispatch requires an instance id.");
+				let found: BrowserHost.ControlledInstance | undefined;
+				for (const root of roots) {
+					const candidate = root.instance(request.instance);
+					if (candidate !== undefined) {
+						found = candidate;
+						break;
+					}
+				}
+				if (found === undefined) {
+					throw new Error(`Instance ${request.instance} is not mounted in session "${request.session}".`);
+				}
+				const decode = getMessageDecoder(found.message);
+				const messages = (request.messages ?? []).map((raw, index) => {
+					try {
+						return decode(raw);
+					} catch (error) {
+						throw new Error(`Message ${index} does not decode: ${String(error)}`);
+					}
+				});
+				const outcomes: Array<JsonValue> = [];
+				for (const message of messages) {
+					const outcome = await Effect.runPromise(found.dispatch(message));
+					outcomes.push(outcome as unknown as JsonValue);
+					if ((outcome as { readonly _tag?: string })._tag !== "Updated") break;
+				}
+				return { outcomes };
+			}
+		}
+	};
+
+	const webMcpBridge = createWebMcpBridge(
+		options?.modelContext ?? detectModelContext(),
+		{
+			inspector: localInspector,
+			isConnected: (session) => {
+				const state = getState(stateRef);
+				return state._tag === "Active" && (state.rootsBySession.get(session)?.size ?? 0) > 0;
 			},
-		);
-		for (const [session, pausedAtSeq] of info) {
-			reportMeta(next.streamCap, session, true, pausedAtSeq);
+			getPausedAtSeq: (session) => {
+				const state = getState(stateRef);
+				return state._tag === "Active" ? (state.pausedBySession.get(session) ?? null) : null;
+			},
+			isDispatchAllowed: () => {
+				const state = getState(stateRef);
+				return state._tag === "Active" && state.connection.config.dispatchAllowed;
+			},
+			showEntry: (session, seq) => executeLocalControl({ session, kind: "show-entry", seq }),
+			resume: (session) => executeLocalControl({ session, kind: "resume" }),
+			dispatch: (session, instance, messages) =>
+				executeLocalControl({ session, kind: "dispatch", instance, messages }),
+		},
+		DEFAULT_INSPECTOR_CONFIG.dispatchAllowed,
+	);
+	updateState(stateRef, (state) => (state._tag === "Active" ? { ...state, webMcp: webMcpBridge } : state));
+	Effect.runSync(
+		Scope.addFinalizer(
+			scope,
+			Effect.sync(() => webMcpBridge.dispose()),
+		),
+	);
+
+	const setConnection = (next: BrowserDevToolsConnection): void => {
+		const isOn = (c: BrowserDevToolsConnection) =>
+			c.streamCap !== undefined && c.config.recordingEnabled && c.config.streamingEnabled;
+		const info = modifyState(stateRef, (state): readonly [ConnInfo, SinkState] => {
+			if (state._tag !== "Active") return [{ sessions: [], replay: [] }, state];
+			const capChanged = next.streamCap !== undefined && next.streamCap !== state.connection.streamCap;
+			return [
+				{
+					sessions: capChanged
+						? [...state.rootsBySession.keys()].map((s) => [s, state.pausedBySession.get(s) ?? null] as const)
+						: [],
+					replay: isOn(next) && (!isOn(state.connection) || capChanged) ? [...state.wireBySession.entries()] : [],
+				},
+				{ ...state, connection: next },
+			];
+		});
+		webMcpBridge.sync(next.config.dispatchAllowed);
+		if (next.streamCap !== undefined) {
+			for (const [s, paused] of info.sessions) reportMeta(next.streamCap, s, true, paused);
+			for (const [s, frames] of info.replay) sendWireFrames(next.streamCap, s, frames);
 		}
 	};
 
 	const handleControl = async (request: InspectorControlRequest): Promise<void> => {
 		const state = getState(stateRef);
-		if (state.disposed) return;
+		if (state._tag !== "Active") return;
 		const streamCap = state.connection.streamCap;
 		if (streamCap === undefined) return;
 
@@ -358,119 +536,22 @@ export function createBrowserDevToolsSink(options?: BrowserDevToolsSinkOptions):
 			}
 		};
 
-		const roots = [...(state.rootsBySession.get(request.session) ?? [])];
-		if (roots.length === 0) {
-			await reply(false, { error: `Session "${request.session}" has no mounted root on this page.` });
-			return;
-		}
-
 		try {
-			switch (request.kind) {
-				case "show-entry": {
-					if (request.seq === undefined) {
-						await reply(false, { error: "show-entry requires a seq." });
-						return;
-					}
-					const stateFn = stateAt(request.session, request.seq);
-					if (stateFn === undefined) {
-						await reply(false, { error: `Entry #${request.seq} is not retained in browser history.` });
-						return;
-					}
-					const fellBack: string[] = [];
-					const fallbacks: string[] = [];
-					const skipped: string[] = [];
-					for (const root of roots) {
-						const painted = await Effect.runPromise(root.pause(stateFn));
-						fellBack.push(...painted.fellBack);
-						fallbacks.push(...painted.fallbacks);
-						skipped.push(...painted.skipped);
-					}
-					updateState(stateRef, (cur) => {
-						const nextPaused = new Map(cur.pausedBySession);
-						nextPaused.set(request.session, request.seq!);
-						return { ...cur, pausedBySession: nextPaused };
-					});
-					reportMeta(streamCap, request.session, true, request.seq);
-					await reply(true, { result: { fellBack, fallbacks, skipped } });
-					return;
-				}
-				case "resume": {
-					for (const root of roots) {
-						await Effect.runPromise(root.resume);
-					}
-					updateState(stateRef, (cur) => {
-						if (!cur.pausedBySession.has(request.session)) return cur;
-						const nextPaused = new Map(cur.pausedBySession);
-						nextPaused.delete(request.session);
-						return { ...cur, pausedBySession: nextPaused };
-					});
-					reportMeta(streamCap, request.session, true, null);
-					await reply(true, { result: { resumed: true } });
-					return;
-				}
-				case "dispatch": {
-					if (request.instance === undefined) {
-						await reply(false, { error: "dispatch requires an instance id." });
-						return;
-					}
-					let found: BrowserHost.ControlledInstance | undefined;
-					for (const root of roots) {
-						const candidate = root.instance(request.instance);
-						if (candidate !== undefined) {
-							found = candidate;
-							break;
-						}
-					}
-					if (found === undefined) {
-						await reply(false, {
-							error: `Instance ${request.instance} is not mounted in session "${request.session}".`,
-						});
-						return;
-					}
-					const decode = Schema.decodeUnknownSync(
-						Schema.toCodecJson(found.message) as unknown as Schema.Codec<unknown, unknown>,
-					);
-					const messages = (request.messages ?? []).map((raw, index) => {
-						try {
-							return decode(raw);
-						} catch (error) {
-							throw new Error(`Message ${index} does not decode: ${String(error)}`);
-						}
-					});
-					const outcomes: Array<JsonValue> = [];
-					for (const message of messages) {
-						const outcome = await Effect.runPromise(found.dispatch(message));
-						outcomes.push(outcome as unknown as JsonValue);
-						if ((outcome as { readonly _tag?: string })._tag !== "Updated") break;
-					}
-					await reply(true, { result: { outcomes } });
-					return;
-				}
-			}
+			const result = await executeLocalControl(request);
+			await reply(true, { result });
 		} catch (error) {
 			await reply(false, { error: error instanceof Error ? error.message : String(error) });
 		}
 	};
 
 	const flush = async (): Promise<void> => {
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, 0);
-		});
+		await Effect.runPromise(Effect.yieldNow);
 	};
 
 	const dispose = (): void => {
-		const shouldClose = modifyState(stateRef, (state) => {
-			if (state.disposed) return [false, state] as const;
-			return [
-				true,
-				{
-					connection: { config: DEFAULT_INSPECTOR_CONFIG, streamCap: undefined },
-					rootsBySession: new Map(),
-					pausedBySession: new Map(),
-					historyBySession: new Map(),
-					disposed: true,
-				},
-			] as const;
+		const shouldClose = modifyState(stateRef, (state): readonly [boolean, SinkState] => {
+			if (state._tag !== "Active") return [false, state];
+			return [true, { _tag: "Disposed" }];
 		});
 		if (!shouldClose) return;
 		Effect.runFork(Scope.close(scope, Exit.void));

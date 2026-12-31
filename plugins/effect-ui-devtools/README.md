@@ -8,7 +8,7 @@ Companion Pi Roam plugin (`igouss.effect-ui-devtools`, default `off`, icon `moni
 - Event-driven control push and real browser sink: `browser-sink.ts` streams encoded `MessageLog.WireEntry` batches over `/chord` (preserving `Schema.Redacted` placeholders), buffers raw history for `Controllable.pause` time-travel, and executes `show-entry`, `resume`, and `dispatch` pushed over Chord remote `events.controlRequested` (`self.events()`), eliminating client polling.
 - Live hydrated Inspector UI: `web.ts` registers pure `.ts` Effect UI Inspector views wrapped in `MessageLog.noop` via `registerThingPage`, reading live server state through `defineThingQuery(EffectUiInspector, ...)`.
 - Zero runtime weight when off: Contributes the sink directly to `igouss.effect-ui`'s `EffectUiDebugSinks` Chord Web Registry (`MessageLog` + `BrowserHost.Controllables` fanout) only while enabled.
-- First-class WebMCP: Runs `DevTools.layer({ panel: false, webMcp })`, exposing `effect_ui_*` tools to `document.modelContext` and automatically unregistering them via `Effect.abortSignal` on plugin disable or reload.
+- First-class WebMCP: Lightweight CSP-safe `webmcp.ts` bridge exposes `effect_ui_*` tools on `document.modelContext` (gating `effect_ui_dispatch` on `dispatchAllowed`, reporting real `webMcpRegistered` state), and automatically unregisters them via `AbortSignal` on `Scope` close.
 
 ## Security and CSP
 

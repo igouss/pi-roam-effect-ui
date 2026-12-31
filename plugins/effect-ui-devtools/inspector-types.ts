@@ -2,6 +2,7 @@
 
 import type { JsonValue } from "@earendil-works/pi-roam/v1";
 import type * as Inspector from "@effect/ui-devtools/Inspector";
+import type * as Deferred from "effect/Deferred";
 import type {
 	InspectorConfig,
 	InspectorConfigPatch,
@@ -37,10 +38,7 @@ export type SessionRecord =
 
 export interface PendingControl {
 	readonly request: InspectorControlRequest;
-	readonly resolve: (value: JsonValue) => void;
-	readonly reject: (error: Error) => void;
-	readonly timer: ReturnType<typeof setTimeout>;
-	readonly delivered: boolean;
+	readonly deferred: Deferred.Deferred<JsonValue, Error>;
 }
 
 export interface InspectorBackendState {

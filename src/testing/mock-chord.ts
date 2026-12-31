@@ -1,5 +1,4 @@
-// In-memory controllable `PiChord` test double for headless unit, Story, and HtmlScene tests.
-// Zero implicit state: entries and counters live in explicit immutable `Ref`s.
+// In-memory `PiChord` test double using immutable `Ref` state.
 
 import {
 	BACKGROUND_CONTEXT,
@@ -18,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Query from "effect/ui/Query";
+import { validateHydratedHoldSource } from "../chord/follow-probe.ts";
 import {
 	type CallOptions,
 	PiChord,
@@ -251,29 +251,30 @@ export function makeTestPiChord(): TestPiChord {
 		return set;
 	};
 
+	const pinHydrated: PiChordService["pinHydrated"] = (Type, params, initial) => {
+		const entry = getOrCreate(Type, params as object);
+		const apply = (source: {
+			readonly data: Readonly<Record<string, unknown>>;
+			readonly can: Readonly<Record<string, unknown>>;
+		}) => {
+			validateHydratedHoldSource(source, "pinHydrated");
+			const can: Record<string, boolean> = {};
+			for (const [k, v] of Object.entries(source.can)) can[k] = v !== undefined;
+			const data = { ...source.data };
+			updateState(entry.ref, (d) => ({ ...d, snapshot: { data, can } }));
+			notify(entry, { _tag: "snapshot", data, can });
+		};
+		apply(initial);
+		return { update: apply, unpin: () => {} };
+	};
+
 	const service: PiChordService = {
-		pinHydrated: (Type, params, initial) => {
-			const entry = getOrCreate(Type, params as object);
-			const apply = (source: {
-				readonly data: Readonly<Record<string, unknown>>;
-				readonly can: Readonly<Record<string, unknown>>;
-			}) => {
-				const can: Record<string, boolean> = {};
-				for (const [k, v] of Object.entries(source.can)) {
-					can[k] = v !== undefined;
-				}
-				updateState(entry.ref, (d) => ({
-					...d,
-					snapshot: { data: { ...source.data }, can },
-				}));
-				notify(entry, { _tag: "snapshot", data: { ...source.data }, can });
-			};
-			apply(initial);
-			return {
-				update: apply,
-				unpin: () => {},
-			};
-		},
+		pinHydrated,
+		pinHydratedEffect: (Type, params, initial) =>
+			Effect.acquireRelease(
+				Effect.sync(() => pinHydrated(Type, params, initial)),
+				(p) => Effect.sync(() => p.unpin()),
+			),
 
 		watch<C extends Contract, TData = Record<string, unknown>, TTick extends string = string>(
 			Type: C,

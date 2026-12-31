@@ -2,7 +2,15 @@
 // Eliminates `.tsx`, `react` imports, `icon: BoltIcon`, string slot IDs, and
 // Mode A/B split in consumer plugins.
 
-import { type Contract, type FacetSelf, type MessageData, type ViewId, Workspace } from "@earendil-works/pi-roam/v1";
+import {
+	type Contract,
+	type FacetSelf,
+	type InputOf,
+	type MessageData,
+	type ViewId,
+	Workspace,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import {
 	type AppProps,
 	appView,
@@ -19,10 +27,19 @@ import {
 import * as Layer from "effect/Layer";
 import { type ComponentType, createElement, type FunctionComponent } from "react";
 import { EffectIsland, type EffectIslandHydration } from "../../plugins/effect-ui/contract.web.ts";
-import type { AnyDomainThing } from "../domain/thing.ts";
-import type { AnyMountableEffectComponent, IslandExtraLayer } from "../platform.ts";
+import type { AnyDomainThing, DomainInputOf } from "../domain/thing.ts";
+import type {
+	AnyMountableEffectComponent,
+	ComponentEventsOf,
+	ComponentPropsOf,
+	EffectComponentAccepting,
+	IslandExtraLayer,
+} from "../platform.ts";
 import { domainThingWeb } from "./domain-client.ts";
 import { type PiIconName, resolvePiIcon } from "./icons.ts";
+import type { MakeFormIslandProps, ThingSettingsIslandProps, ThingViewIslandProps } from "./register-extra.ts";
+
+export type { MakeFormIslandProps, ThingSettingsIslandProps, ThingViewIslandProps } from "./register-extra.ts";
 
 function isDomainThing(target: unknown): target is AnyDomainThing {
 	return (
@@ -58,6 +75,18 @@ function buildHydration(
 }
 
 /** Generic wrapper for any Pi Roam React component extension point (`ToolCards`, `EntryRenderers`, etc.). */
+export function effectComponentView<Props extends object, Comp extends AnyMountableEffectComponent>(
+	component: Comp,
+	options?: {
+		readonly mapProps?: ((props: Props) => ComponentPropsOf<Comp>) | undefined;
+		readonly islandKey?: ((props: Props) => string | undefined) | undefined;
+		readonly route?: ((props: Props) => ViewRoute<unknown> | undefined) | undefined;
+		readonly extraLayer?: IslandExtraLayer | undefined;
+		readonly inspect?: boolean | undefined;
+		readonly onEmit?: ((event: ComponentEventsOf<Comp>, props: Props) => void) | undefined;
+		readonly className?: string | undefined;
+	},
+): FunctionComponent<Props>;
 export function effectComponentView<Props extends object, IslandProps = Props, Events = unknown>(
 	component: AnyMountableEffectComponent,
 	options?: {
@@ -65,6 +94,19 @@ export function effectComponentView<Props extends object, IslandProps = Props, E
 		readonly islandKey?: ((props: Props) => string | undefined) | undefined;
 		readonly route?: ((props: Props) => ViewRoute<unknown> | undefined) | undefined;
 		readonly extraLayer?: IslandExtraLayer | undefined;
+		readonly inspect?: boolean | undefined;
+		readonly onEmit?: ((event: Events, props: Props) => void) | undefined;
+		readonly className?: string | undefined;
+	},
+): FunctionComponent<Props>;
+export function effectComponentView<Props extends object, IslandProps = Props, Events = unknown>(
+	component: AnyMountableEffectComponent,
+	options?: {
+		readonly mapProps?: ((props: Props) => IslandProps) | undefined;
+		readonly islandKey?: ((props: Props) => string | undefined) | undefined;
+		readonly route?: ((props: Props) => ViewRoute<unknown> | undefined) | undefined;
+		readonly extraLayer?: IslandExtraLayer | undefined;
+		readonly inspect?: boolean | undefined;
 		readonly onEmit?: ((event: Events, props: Props) => void) | undefined;
 		readonly className?: string | undefined;
 	},
@@ -77,46 +119,51 @@ export function effectComponentView<Props extends object, IslandProps = Props, E
 			islandKey: options?.islandKey?.(props),
 			route: options?.route?.(props),
 			extraLayer: options?.extraLayer,
+			inspect: options?.inspect,
 			onEmit: options?.onEmit !== undefined ? (event) => options.onEmit?.(event, props) : undefined,
 			className: options?.className,
 		});
 	};
 }
 
-export interface RegisterThingViewSpec {
+export interface RegisterThingViewSpec<ReadKey extends string = string> {
 	readonly id: ViewId;
 	readonly title: MessageData;
-	readonly area?: "main" | "side" | undefined;
-	readonly read?: readonly string[] | undefined;
-	readonly component: AnyMountableEffectComponent;
+	readonly area?: "main" | "page" | undefined;
+	readonly read?: ReadonlyArray<ReadKey> | undefined;
+	readonly route?: unknown;
+	readonly nests?: boolean | undefined;
+	readonly keepMounted?: boolean | undefined;
+	readonly component: EffectComponentAccepting<ThingViewIslandProps>;
 	readonly className?: string | undefined;
 }
 
-export interface RegisterThingPageConfig {
+export interface RegisterThingPageConfig<ReadKey extends string = string, TInput = unknown> {
 	readonly title: MessageData;
 	readonly icon: PiIconName | ComponentType;
 	readonly layer?: IslandExtraLayer | undefined;
+	readonly inspect?: boolean | undefined;
 	readonly face?: unknown;
 	readonly configuration?: boolean | undefined;
 	readonly hiddenLine?: MessageData | undefined;
-	readonly views?: ReadonlyArray<RegisterThingViewSpec> | undefined;
+	readonly views?: ReadonlyArray<RegisterThingViewSpec<ReadKey>> | undefined;
 	readonly settings?:
 		| {
-				readonly read?: readonly string[] | undefined;
-				readonly component: AnyMountableEffectComponent;
+				readonly read?: ReadonlyArray<ReadKey> | undefined;
+				readonly component: EffectComponentAccepting<ThingSettingsIslandProps>;
 				readonly className?: string | undefined;
 		  }
 		| undefined;
 	readonly status?:
 		| {
-				readonly read?: readonly string[] | undefined;
-				readonly component: AnyMountableEffectComponent;
+				readonly read?: ReadonlyArray<ReadKey> | undefined;
+				readonly component: EffectComponentAccepting<ThingSettingsIslandProps>;
 				readonly className?: string | undefined;
 		  }
 		| undefined;
 	readonly make?:
 		| {
-				readonly component: AnyMountableEffectComponent;
+				readonly component: EffectComponentAccepting<MakeFormIslandProps<TInput>, MakeState<TInput>>;
 				readonly className?: string | undefined;
 		  }
 		| undefined;
@@ -127,6 +174,16 @@ export interface RegisterThingPageConfig {
  * icon names — zero JSX, zero React imports, and automatic Mode A -> Mode B
  * `PiChord` hydration so nested `h.queries.*` open zero duplicate WebSocket holds.
  */
+export function registerThingPage<DT extends AnyDomainThing>(
+	self: FacetSelf,
+	target: DT,
+	config: RegisterThingPageConfig<(keyof DT["views"] & string) | (string & {}), DomainInputOf<DT>>,
+): void;
+export function registerThingPage<K extends Parameters<typeof thingPage>[1]>(
+	self: FacetSelf,
+	target: K,
+	config: RegisterThingPageConfig<string, InputOf<K>>,
+): void;
 export function registerThingPage(
 	self: FacetSelf,
 	target: AnyDomainThing | Parameters<typeof thingPage>[1],
@@ -143,19 +200,20 @@ export function registerThingPage(
 			: (config.layer ?? autoDomainLayer);
 
 	const wrapThingView = (
-		component: AnyMountableEffectComponent,
+		component: EffectComponentAccepting<ThingViewIslandProps>,
 		keyPrefix: string,
 		className?: string,
 	): FunctionComponent<ThingViewProps<typeof kind, Read<Contract>>> =>
 		function ThingViewWrapper(props) {
 			return createElement(EffectIsland, {
-				component,
+				component: component as AnyMountableEffectComponent,
 				props: {
 					workspace: props.workspace,
 					thing: props.thing,
 				},
 				hydrate: buildHydration(contract, { workspace: props.workspace, thing: props.thing }, props.held),
 				extraLayer,
+				inspect: config.inspect,
 				islandKey: `${keyPrefix}:${props.workspace}:${props.thing}`,
 				route: props.route as ViewRoute<unknown>,
 				className,
@@ -163,14 +221,14 @@ export function registerThingPage(
 		};
 
 	const wrapSettingsView = (
-		component: AnyMountableEffectComponent,
+		component: EffectComponentAccepting<ThingSettingsIslandProps> | EffectComponentAccepting<ThingViewIslandProps>,
 		keyPrefix: string,
 		includeReadOnly: boolean,
 		className?: string,
 	): FunctionComponent<ThingSettingsProps<typeof kind, Read<Contract>>> =>
 		function ThingSettingsWrapper(props) {
 			return createElement(EffectIsland, {
-				component,
+				component: component as AnyMountableEffectComponent,
 				props: includeReadOnly
 					? {
 							workspace: props.workspace,
@@ -184,6 +242,7 @@ export function registerThingPage(
 						},
 				hydrate: buildHydration(contract, { workspace: props.workspace, thing: props.thing }, props.held),
 				extraLayer,
+				inspect: config.inspect,
 				islandKey: `${keyPrefix}:${props.workspace}:${props.thing}`,
 				route: props.route as ViewRoute<unknown>,
 				className,
@@ -191,12 +250,12 @@ export function registerThingPage(
 		};
 
 	const wrapMakeForm = (
-		component: AnyMountableEffectComponent,
+		component: EffectComponentAccepting<MakeFormIslandProps<unknown>, MakeState<unknown>>,
 		className?: string,
 	): FunctionComponent<MakeProps<unknown>> =>
 		function ThingMakeWrapper(props) {
 			return createElement(EffectIsland<Record<string, unknown>, MakeState<unknown>>, {
-				component,
+				component: component as AnyMountableEffectComponent,
 				props: {
 					workspace: props.workspace,
 					overrides: props.overrides,
@@ -204,6 +263,7 @@ export function registerThingPage(
 					blocked: props.blocked,
 				},
 				extraLayer,
+				inspect: config.inspect,
 				islandKey: `make:${props.workspace}`,
 				onEmit: (state) => {
 					props.onState(state);
@@ -219,17 +279,16 @@ export function registerThingPage(
 		...(config.face !== undefined ? { face: config.face } : {}),
 		...(config.configuration !== undefined ? { configuration: config.configuration } : {}),
 		...(config.hiddenLine !== undefined ? { hiddenLine: config.hiddenLine } : {}),
-		...(config.views !== undefined
-			? {
-					views: config.views.map((view) => ({
-						id: view.id,
-						title: view.title,
-						area: view.area ?? "main",
-						read: view.read ?? defaultRead,
-						component: wrapThingView(view.component, String(view.id), view.className),
-					})),
-				}
-			: {}),
+		views: (config.views ?? []).map((view) => ({
+			id: view.id,
+			title: view.title,
+			area: view.area ?? "main",
+			read: view.read ?? defaultRead,
+			...(view.route !== undefined ? { route: view.route } : {}),
+			...(view.nests !== undefined ? { nests: view.nests } : {}),
+			...(view.keepMounted !== undefined ? { keepMounted: view.keepMounted } : {}),
+			component: wrapThingView(view.component, String(view.id), view.className),
+		})),
 		...(config.settings !== undefined
 			? {
 					settings: {
@@ -242,7 +301,7 @@ export function registerThingPage(
 			? {
 					status: {
 						read: config.status.read ?? defaultRead,
-						component: wrapSettingsView(config.status.component, "status", false, config.status.className),
+						component: wrapSettingsView(config.status.component, "status", true, config.status.className),
 					},
 				}
 			: {}),
@@ -262,20 +321,21 @@ export function registerWorkspaceView<R extends Read<typeof Workspace> = readonl
 	config: {
 		readonly id: ViewId;
 		readonly title: MessageData;
-		readonly icon: PiIconName | ComponentType;
+		readonly icon?: PiIconName | ComponentType | undefined;
 		readonly read?: R | undefined;
-		readonly area?: "main" | "side" | undefined;
+		readonly area?: "main" | "page" | undefined;
 		readonly kinds?: ReadonlyArray<unknown> | undefined;
+		readonly route?: unknown;
 		readonly nests?: boolean | undefined;
 		readonly keepMounted?: boolean | undefined;
-		readonly component: AnyMountableEffectComponent;
+		readonly component: EffectComponentAccepting<{ readonly workspace: WorkspaceId }>;
 		readonly extraLayer?: IslandExtraLayer | undefined;
 		readonly className?: string | undefined;
 	},
 ): void {
 	const Wrapper: FunctionComponent<WorkspaceViewProps<R>> = (props) =>
 		createElement(EffectIsland, {
-			component: config.component,
+			component: config.component as AnyMountableEffectComponent,
 			props: { workspace: props.workspace },
 			hydrate: buildHydration(Workspace, { workspace: props.workspace }, props.held),
 			extraLayer: config.extraLayer,
@@ -287,10 +347,10 @@ export function registerWorkspaceView<R extends Read<typeof Workspace> = readonl
 	(workspaceView as any)(self, {
 		id: config.id,
 		title: config.title,
-		icon: resolvePiIcon(config.icon),
 		read: config.read ?? [],
 		...(config.area !== undefined ? { area: config.area } : {}),
 		...(config.kinds !== undefined ? { kinds: config.kinds } : {}),
+		...(config.route !== undefined ? { route: config.route } : {}),
 		...(config.nests !== undefined ? { nests: config.nests } : {}),
 		...(config.keepMounted !== undefined ? { keepMounted: config.keepMounted } : {}),
 		component: Wrapper,
@@ -304,14 +364,23 @@ export function registerAppView<R extends Contract | undefined = undefined>(
 		readonly id: ViewId;
 		readonly title: MessageData;
 		readonly icon: PiIconName | ComponentType;
-		readonly component: AnyMountableEffectComponent;
+		readonly route?: unknown;
+		readonly settingsPiece?: unknown;
+		readonly listed?: boolean | undefined;
+		readonly chrome?: "app" | undefined;
+		readonly extendIntoTitleBar?: true | undefined;
+		readonly component: EffectComponentAccepting<{
+			readonly root: AppProps<R>["root"];
+			readonly path: AppProps<R>["path"];
+			readonly focus: AppProps<R>["focus"];
+		}>;
 		readonly extraLayer?: IslandExtraLayer | undefined;
 		readonly className?: string | undefined;
 	},
 ): void {
 	const Wrapper: FunctionComponent<AppProps<R>> = (props) =>
 		createElement(EffectIsland, {
-			component: config.component,
+			component: config.component as AnyMountableEffectComponent,
 			props: {
 				root: props.root,
 				path: props.path,
@@ -327,6 +396,45 @@ export function registerAppView<R extends Contract | undefined = undefined>(
 		id: config.id,
 		title: config.title,
 		icon: resolvePiIcon(config.icon),
+		...(config.route !== undefined ? { route: config.route } : {}),
+		...(config.settingsPiece !== undefined ? { settingsPiece: config.settingsPiece } : {}),
+		...(config.listed !== undefined ? { listed: config.listed } : {}),
+		...(config.chrome !== undefined ? { chrome: config.chrome } : {}),
+		...(config.extendIntoTitleBar !== undefined ? { extendIntoTitleBar: config.extendIntoTitleBar } : {}),
 		component: Wrapper,
 	});
 }
+
+export {
+	type ModalRouteAction,
+	type RegisterCommandConfig,
+	type RegisterGroupViewConfig,
+	type RegisterModalRouteViewConfig,
+	type RegisterPersonViewConfig,
+	type RegisterPiSettingEntry,
+	type RegisterRequestFormConfig,
+	type RegisterWorkspacePageConfig,
+	type RequestFormAction,
+	type RequestFormIslandProps,
+	registerCommand,
+	registerGroupView,
+	registerModalRouteView,
+	registerPersonView,
+	registerPiSettings,
+	registerRequestForm,
+	registerWorkspacePage,
+} from "./register-extra.ts";
+export {
+	type EntryRendererIslandProps,
+	type RegisterEntryRendererConfig,
+	type RegisterInterfaceHeadingConfig,
+	type RegisterSessionHeaderPartConfig,
+	type RegisterSessionSidePartConfig,
+	type RegisterToolCardConfig,
+	registerEntryRenderer,
+	registerInterfaceHeading,
+	registerSessionHeaderPart,
+	registerSessionSidePart,
+	registerToolCard,
+	type SessionPartIslandProps,
+} from "./register-transcript.ts";

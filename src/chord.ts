@@ -15,12 +15,15 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { createHydratedPinTable } from "./chord/follow-probe.ts";
 import { createChordHoldTable } from "./chord/hold-table.ts";
-import type { HoldEntry } from "./chord/types.ts";
 import {
 	type CallOptions,
+	type ChordEventKeyOf,
+	type ChordEventPayloadOf,
+	type ChordStateKeyOf,
 	contractNameOf,
 	HELD_LINGER_CAP,
 	HELD_LINGER_MS,
@@ -38,11 +41,15 @@ import {
 import { watchChordHold } from "./chord/watch-stream.ts";
 import { type ChordCommandError, type ChordQueryError, ChordUnavailableError, classifyChordError } from "./errors.ts";
 import type { ChordReadSnapshot } from "./schema.ts";
+import { PiHost } from "./services/host.ts";
 
 export {
 	HELD_LINGER_CAP,
 	HELD_LINGER_MS,
 	type CallOptions,
+	type ChordEventKeyOf,
+	type ChordEventPayloadOf,
+	type ChordStateKeyOf,
 	type HoldingHost,
 	type HydratedHoldPin,
 	type HydratedHoldSource,
@@ -54,6 +61,45 @@ export {
 	type WatchOptions,
 };
 
+type EventSubLike = {
+	readonly on: (
+		listener: (call: { readonly value: unknown }) => void,
+		context: unknown,
+	) => Promise<{ readonly stop: () => Promise<void> }>;
+};
+
+function subscribeEventMember<A>(contract: string, member: EventSubLike): Stream.Stream<A, ChordQueryError> {
+	return Stream.callback<A, ChordQueryError>((queue) =>
+		Effect.gen(function* () {
+			const stop = new AbortController();
+			yield* Effect.acquireRelease(
+				Effect.tryPromise({
+					try: () =>
+						member.on(
+							({ value }) => {
+								if (!stop.signal.aborted) {
+									Queue.offerUnsafe(queue, value as A);
+								}
+							},
+							withAbortSignal(stop.signal, BACKGROUND_CONTEXT),
+						),
+					catch: (error) => classifyChordError(error, { contract }),
+				}),
+				(handle) =>
+					Effect.sync(() => {
+						stop.abort();
+						void handle.stop().catch(() => {});
+					}),
+			);
+		}).pipe(
+			Effect.catch((error) =>
+				Effect.sync(() => {
+					Queue.failCauseUnsafe(queue, Cause.fail(error));
+				}),
+			),
+		),
+	);
+}
 /**
  * Creates a `PiChord` service instance implementing all invariants from
  * `domain/hold-lifecycle.ts` using explicit immutable `Ref` state.
@@ -64,11 +110,16 @@ export function makePiChord(host: HoldingHost, options?: PiChordOptions): PiChor
 
 	return {
 		pinHydrated: (Type, params, initial) => hydratedPins.pin(Type, params, initial),
+		pinHydratedEffect: (Type, params, initial) =>
+			Effect.acquireRelease(
+				Effect.sync(() => hydratedPins.pin(Type, params, initial)),
+				(pin) => Effect.sync(() => pin.unpin()),
+			),
 
 		watch: <C extends Contract, TData = Record<string, unknown>, TTick extends string = string>(
 			Type: C,
 			params: ParamsOf<C>,
-			read: ReadonlyArray<string>,
+			read: ReadonlyArray<ChordStateKeyOf<C>>,
 			watchOptions?: WatchOptions,
 		): Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError> => {
 			const declaredTicks = readTickNames(Type, watchOptions?.ticks);
@@ -123,43 +174,54 @@ export function makePiChord(host: HoldingHost, options?: PiChordOptions): PiChor
 					catch: (error) => classifyChordError(error, { contract, forCommand: true }),
 				}),
 				({ entry }) =>
-					Effect.tryPromise({
-						try: async (signal) => {
-							const liveRef = await table.waitForLive(entry, signal);
+					table.waitForLiveEffect(entry).pipe(
+						Effect.flatMap((liveRef) => {
 							if (callOptions.tick !== undefined) {
 								const narrowed = withTicks(liveRef as never, callOptions.tick as never);
 								if (narrowed === undefined) {
-									throw new ChordUnavailableError({
-										contract,
-										code: "forbidden",
-										reason: "missing_tick",
-										why: callOptions.tick,
-										message: `Missing required tick "${callOptions.tick}" on ${contract}.`,
-									});
+									return Effect.fail(
+										new ChordUnavailableError({
+											contract,
+											code: "forbidden",
+											reason: "missing_tick",
+											why: callOptions.tick,
+											message: `Missing required tick "${callOptions.tick}" on ${contract}.`,
+										}),
+									);
 								}
-								const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
-								return await callOptions.run(
-									narrowed as TTick extends TickName<C> ? WithTicks<C, [TTick]> : Reference<C>,
-									ctx,
-								);
+								return Effect.tryPromise({
+									try: async (signal) =>
+										await callOptions.run(
+											narrowed as TTick extends TickName<C> ? WithTicks<C, [TTick]> : Reference<C>,
+											withAbortSignal(signal, BACKGROUND_CONTEXT),
+										),
+									catch: (error) => classifyChordError(error, { contract, forCommand: true }),
+								});
 							}
-							const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
-							return await callOptions.run(
-								liveRef as TTick extends TickName<C> ? WithTicks<C, [TTick]> : Reference<C>,
-								ctx,
-							);
-						},
-						catch: (error) => classifyChordError(error, { contract, forCommand: true }),
-					}),
+							return Effect.tryPromise({
+								try: async (signal) =>
+									await callOptions.run(
+										liveRef as TTick extends TickName<C> ? WithTicks<C, [TTick]> : Reference<C>,
+										withAbortSignal(signal, BACKGROUND_CONTEXT),
+									),
+								catch: (error) => classifyChordError(error, { contract, forCommand: true }),
+							});
+						}),
+					),
 				({ give }) => Effect.sync(give),
 			);
 		},
 
-		events: <C extends Contract, A = unknown, TTick extends TickName<C> | undefined = undefined>(
+		events: <
+			C extends Contract,
+			E extends ChordEventKeyOf<C> = ChordEventKeyOf<C>,
+			A = ChordEventPayloadOf<C, E>,
+			TTick extends TickName<C> | undefined = undefined,
+		>(
 			Type: C,
 			params: ParamsOf<C>,
 			eventsOptions: {
-				readonly event: string;
+				readonly event: E;
 				readonly tick?: TTick | undefined;
 				readonly linger?: boolean | undefined;
 			},
@@ -175,117 +237,50 @@ export function makePiChord(host: HoldingHost, options?: PiChordOptions): PiChor
 			const hydratedMember =
 				hydratedTarget !== undefined ? (hydratedTarget as Record<string, unknown>)[eventsOptions.event] : undefined;
 
-			type EventSubLike = {
-				readonly on: (
-					listener: (call: { readonly value: unknown }) => void,
-					context: unknown,
-				) => Promise<{ readonly stop: () => Promise<void> }>;
-			};
-
 			if (hydratedMember !== undefined && typeof (hydratedMember as Partial<EventSubLike>).on === "function") {
-				const member = hydratedMember as EventSubLike;
-				return Stream.callback<A, ChordQueryError>((queue) =>
-					Effect.gen(function* () {
-						const stop = new AbortController();
-						let activeSub: { readonly stop: () => Promise<void> } | undefined;
-						yield* Effect.addFinalizer(() =>
-							Effect.sync(() => {
-								stop.abort();
-								void activeSub?.stop().catch(() => {});
-							}),
-						);
-						void member
-							.on(
-								({ value }) => {
-									if (!stop.signal.aborted) {
-										Queue.offerUnsafe(queue, value as A);
-									}
-								},
-								withAbortSignal(stop.signal, BACKGROUND_CONTEXT),
-							)
-							.then((sub) => {
-								if (stop.signal.aborted) {
-									void sub.stop().catch(() => {});
-									return;
-								}
-								activeSub = sub;
-							})
-							.catch((error) => {
-								if (!stop.signal.aborted) {
-									Queue.failCauseUnsafe(queue, Cause.fail(classifyChordError(error, { contract })));
-								}
-							});
-					}),
-				);
+				return subscribeEventMember<A>(contract, hydratedMember as EventSubLike);
 			}
 
-			return Stream.callback<A, ChordQueryError>((queue) =>
+			return Stream.unwrap(
 				Effect.gen(function* () {
-					let acquired: { readonly entry: HoldEntry; readonly give: () => void };
-					try {
-						acquired = table.acquireCallKeep(Type, params, eventsOptions.linger);
-					} catch (error) {
-						Queue.failCauseUnsafe(queue, Cause.fail(classifyChordError(error, { contract })));
-						return;
-					}
-					const { entry, give } = acquired;
-					const stop = new AbortController();
-					let activeSub: { readonly stop: () => Promise<void> } | undefined;
-					yield* Effect.addFinalizer(() =>
-						Effect.sync(() => {
-							stop.abort();
-							void activeSub?.stop().catch(() => {});
-							give();
+					const { entry } = yield* Effect.acquireRelease(
+						Effect.try({
+							try: () => table.acquireCallKeep(Type, params, eventsOptions.linger),
+							catch: (error) => classifyChordError(error, { contract }),
 						}),
+						({ give }) => Effect.sync(give),
 					);
-					void table
-						.waitForLive(entry, stop.signal)
-						.then(async (liveRef) => {
-							if (stop.signal.aborted) return;
-							const target =
-								eventsOptions.tick !== undefined
-									? withTicks(liveRef as never, eventsOptions.tick as never)
-									: liveRef;
-							if (eventsOptions.tick !== undefined && target === undefined) {
-								throw new ChordUnavailableError({
-									contract,
-									code: "forbidden",
-									reason: "missing_tick",
-									why: eventsOptions.tick,
-									message: `Missing required tick "${eventsOptions.tick}" on ${contract}.`,
-								});
-							}
-							const member = (target as unknown as Record<string, unknown>)[eventsOptions.event] as
-								| Partial<EventSubLike>
-								| undefined;
-							if (member === undefined || typeof member.on !== "function") {
-								throw new ChordUnavailableError({
-									contract,
-									code: "forbidden",
-									reason: "missing_member",
-									why: eventsOptions.event,
-									message: `Event "${eventsOptions.event}" is not granted on ${contract}.`,
-								});
-							}
-							const sub = await member.on(
-								({ value }) => {
-									if (!stop.signal.aborted) {
-										Queue.offerUnsafe(queue, value as A);
-									}
-								},
-								withAbortSignal(stop.signal, BACKGROUND_CONTEXT),
-							);
-							if (stop.signal.aborted) {
-								void sub.stop().catch(() => {});
-								return;
-							}
-							activeSub = sub;
-						})
-						.catch((error) => {
-							if (!stop.signal.aborted) {
-								Queue.failCauseUnsafe(queue, Cause.fail(classifyChordError(error, { contract })));
-							}
-						});
+					const liveRef = yield* table
+						.waitForLiveEffect(entry)
+						.pipe(Effect.mapError((error) => classifyChordError(error, { contract })));
+					const target =
+						eventsOptions.tick !== undefined ? withTicks(liveRef as never, eventsOptions.tick as never) : liveRef;
+					if (eventsOptions.tick !== undefined && target === undefined) {
+						return yield* Effect.fail(
+							new ChordUnavailableError({
+								contract,
+								code: "forbidden",
+								reason: "missing_tick",
+								why: eventsOptions.tick,
+								message: `Missing required tick "${eventsOptions.tick}" on ${contract}.`,
+							}),
+						);
+					}
+					const member = (target as unknown as Record<string, unknown>)[eventsOptions.event] as
+						| Partial<EventSubLike>
+						| undefined;
+					if (member === undefined || typeof member.on !== "function") {
+						return yield* Effect.fail(
+							new ChordUnavailableError({
+								contract,
+								code: "forbidden",
+								reason: "missing_member",
+								why: eventsOptions.event,
+								message: `Event "${eventsOptions.event}" is not granted on ${contract}.`,
+							}),
+						);
+					}
+					return subscribeEventMember<A>(contract, member as EventSubLike);
 				}),
 			);
 		},
@@ -297,7 +292,26 @@ export function makePiChord(host: HoldingHost, options?: PiChordOptions): PiChor
 	};
 }
 
-/** Provides `PiChord` backed by the given Chord `HoldingHost`. */
+/** Acquires a `PiChordService` whose lingering holds are drained cleanly when `Scope` closes. */
+export function makePiChordScoped(
+	host: HoldingHost,
+	options?: PiChordOptions,
+): Effect.Effect<PiChordService, never, Scope.Scope> {
+	return Effect.acquireRelease(
+		Effect.sync(() => makePiChord(host, options)),
+		(chord) => chord.drain(),
+	);
+}
+
+/** Provides a `Scope`-managed `PiChord` backed by the given Chord `HoldingHost`. */
 export function PiChordLayer(host: HoldingHost, options?: PiChordOptions): Layer.Layer<PiChord> {
-	return Layer.succeed(PiChord, makePiChord(host, options));
+	return Layer.effect(PiChord, makePiChordScoped(host, options));
+}
+
+/** Provides a `Scope`-managed `PiChord` reading `PiHost` from the layer context. */
+export function PiChordLive(options?: PiChordOptions): Layer.Layer<PiChord, never, PiHost> {
+	return Layer.effect(
+		PiChord,
+		Effect.flatMap(PiHost, (host) => makePiChordScoped(host, options)),
+	);
 }

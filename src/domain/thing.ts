@@ -3,157 +3,72 @@
 // in `domain.ts`; `defineDomainThing` compiles Chord schemas, tick grants,
 // outcome unions (`Accepted | Rejected`), and re-exports `executeDomainCommand`.
 
-import type { Any as AnyAggregate } from "@alchemy.run/domain/Aggregate";
+import type { StateOf as AggregateStateOf, Any as AnyAggregate } from "@alchemy.run/domain/Aggregate";
 import type { Any as AnyCommand } from "@alchemy.run/domain/Command";
 import type { Any as AnyView } from "@alchemy.run/domain/View";
-import {
-	type Contract,
-	type MessageData,
-	method,
-	type Schema as PiSchema,
-	type Plugin,
-} from "@earendil-works/pi-roam/v1";
+import { type Contract, method, type Schema as PiSchema, type Plugin } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 import { toPiSchema } from "../schema.ts";
+import { getCommandCodecs, getThingCodecs } from "./codecs.ts";
+import {
+	type CompiledDomainTextSpec,
+	compileDomainTexts,
+	type DomainTextSpec,
+	DomainTexts,
+	DomainTextsMiddleware,
+	type DomainTextsService,
+} from "./texts.ts";
+import type {
+	AnyDomainThing,
+	DomainCommandSpec,
+	DomainCommandTagOf,
+	DomainEventSpec,
+	DomainStoredRecord,
+	DomainThing,
+	DomainThingConfig,
+	DomainTickSpec,
+	DomainViewSpec,
+	DomainViewsStateMap,
+} from "./types.ts";
+import { assertNoMemberCollisions, validateDomainThingConfig, validateDomainToolVerbs } from "./validate.ts";
 
 export {
-	type DomainCallContextInfo,
+	type CompiledDomainTextSpec,
+	type DomainTextSpec,
+	type DomainTextsService,
+	DomainTexts,
+	DomainTextsMiddleware,
+};
+
+export {
+	CurrentThingCall,
+	type ThingCallInfo,
+	ThingCallInfoSchema,
+	ThingCallMiddleware,
+} from "./call-context.ts";
+export {
+	type CompiledCommandCodecs,
+	type CompiledThingCodecs,
+	getCommandCodecs,
+	getThingCodecs,
+} from "./codecs.ts";
+export {
+	type DomainCommandPrediction,
 	DomainInvariantViolation,
 	type ExecutedDomainCommand,
+	evolveDomainViewWithEvents,
 	executeDomainCommand,
 	foldDomainEvents,
+	isDirectRejection,
+	predictDomainCommand,
+	predictDomainViewState,
 } from "./execute.ts";
+export * from "./types.ts";
 
 export function camelCaseTag(tag: string): string {
 	if (tag.length === 0) return tag;
 	return tag.charAt(0).toLowerCase() + tag.slice(1);
 }
-
-/** Converts `ConfigureSmokeDoc` or `smoke_doc` -> `configure-smoke-doc` / `smoke-doc`. */
-export function toKebabCase(input: string): string {
-	return input
-		.replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-		.replace(/[_\s]+/g, "-")
-		.replace(/-+/g, "-")
-		.replace(/^-|-$/g, "")
-		.toLowerCase();
-}
-
-export interface DomainTickSpec {
-	readonly label: MessageData;
-	readonly for?: "all" | "people" | "agents" | undefined;
-	readonly atLeast?: unknown;
-	readonly here?: boolean | undefined;
-	readonly gives?: readonly string[] | undefined;
-}
-
-export interface DomainEventSpec<TSchema extends Schema.Top = Schema.Top, TTick extends string = string> {
-	readonly schema: TSchema;
-	readonly tick?: TTick | undefined;
-}
-
-export interface DomainCommandSpec<Cmd extends AnyCommand = AnyCommand, TTick extends string = string> {
-	readonly command: Cmd;
-	readonly tag: string;
-	readonly methodName: string;
-	readonly tick: TTick;
-	readonly description?: string | undefined;
-	readonly argsFields: Record<string, Schema.Top>;
-	readonly argsSchema: Schema.Struct<Record<string, Schema.Top>>;
-	readonly replySchema: Schema.Top;
-	readonly rejectionSchemas: ReadonlyArray<Schema.Top>;
-	readonly rejectionTags: ReadonlySet<string>;
-	readonly declaredEventTags: ReadonlySet<string>;
-	readonly outcomeSchema: Schema.Top;
-	readonly wireArgsSchema: PiSchema;
-	readonly wireOutcomeSchema: PiSchema;
-}
-
-export interface DomainViewSpec<V extends AnyView = AnyView, TTick extends string = string> {
-	readonly key: string;
-	readonly view: V;
-	readonly tick: TTick;
-	readonly stateSchema: Schema.Top;
-	readonly wireStateSchema: PiSchema;
-	readonly initialState: unknown;
-}
-
-export interface DomainStoredRecord<
-	TState = unknown,
-	TViews extends Record<string, unknown> = Record<string, unknown>,
-> {
-	readonly version: number;
-	readonly state: TState;
-	readonly views: TViews;
-}
-
-export type DomainCommandOutcome<TReply = unknown, TRejection = unknown> =
-	| { readonly _tag: "Accepted"; readonly version: number; readonly reply: TReply }
-	| { readonly _tag: "Rejected"; readonly rejection: TRejection };
-
-export interface DomainThingConfig<
-	Agg extends AnyAggregate,
-	Views extends Record<string, AnyView>,
-	TTick extends string,
-	InputSchema extends Schema.Top,
-	IdField extends string = string,
-> {
-	readonly name: string;
-	readonly aggregate: Agg;
-	readonly idField: IdField;
-	readonly views: Views;
-	readonly ticks: Record<TTick, DomainTickSpec>;
-	readonly readTick?: TTick | undefined;
-	readonly writeTick?: TTick | undefined;
-	readonly commandTicks?: Partial<Record<string, TTick>> | undefined;
-	readonly viewTicks?: Partial<Record<keyof Views & string, TTick>> | undefined;
-	readonly input?: InputSchema | undefined;
-	readonly initialEvents?: ((id: string, input: InputSchema["Type"]) => ReadonlyArray<unknown>) | undefined;
-	readonly seed?: { readonly name: string; readonly input: InputSchema["Encoded"] } | undefined;
-	readonly make?: unknown;
-	readonly placeAtLeast?: unknown;
-	readonly override?: boolean | undefined;
-	readonly appliesOnlyBelow?: boolean | undefined;
-	readonly version?: number | undefined;
-	readonly events?: Record<string, DomainEventSpec<Schema.Top, TTick>> | undefined;
-}
-
-export interface DomainThing<
-	Agg extends AnyAggregate = AnyAggregate,
-	Views extends Record<string, AnyView> = Record<string, AnyView>,
-	TTick extends string = string,
-	InputSchema extends Schema.Top = Schema.Top,
-	IdField extends string = string,
-> {
-	readonly name: string;
-	// biome-ignore lint/suspicious/noExplicitAny: accepts any Pi Roam plugin instance regardless of name literal
-	readonly plugin: Plugin<any>;
-	// biome-ignore lint/suspicious/noExplicitAny: Pi Roam ThingKind variance across dynamic domain compilation
-	readonly kind: any;
-	readonly contract: Contract;
-	readonly aggregate: Agg;
-	readonly idField: IdField;
-	readonly inputSchema: InputSchema;
-	readonly initialEvents?: ((id: string, input: InputSchema["Type"]) => ReadonlyArray<unknown>) | undefined;
-	readonly views: Readonly<Record<keyof Views & string, DomainViewSpec<Views[keyof Views & string], TTick>>>;
-	readonly commands: Readonly<Record<string, DomainCommandSpec<AnyCommand, TTick>>>;
-	readonly events: Readonly<Record<string, DomainEventSpec<Schema.Top, TTick>>>;
-	readonly tickNames: ReadonlyArray<TTick>;
-	readonly readTick: TTick;
-	readonly writeTick: TTick;
-	readonly storedRecordSchema: Schema.Struct<{
-		readonly version: Schema.Int;
-		readonly state: Schema.Top;
-		readonly views: Schema.Struct<Record<string, Schema.Top>>;
-	}>;
-	readonly wireStoredRecordSchema: PiSchema;
-	readonly makeEmptyRecord: () => DomainStoredRecord;
-}
-
-/** Loose structural alias accepting any compiled `DomainThing` regardless of concrete aggregate/view/input generics. */
-// biome-ignore lint/suspicious/noExplicitAny: variance boundary for generic server/worker/test helpers
-export type AnyDomainThing = DomainThing<any, any, any, any, any>;
 
 function readCommandFields(cmd: AnyCommand): Record<string, Schema.Top> {
 	const raw = (cmd as unknown as { readonly fields?: Record<string, Schema.Top> }).fields;
@@ -196,15 +111,15 @@ export function defineDomainThing<
 	TTick extends string,
 	InputSchema extends Schema.Top = Schema.Struct<Record<never, never>>,
 	const IdField extends string = string,
+	TTexts extends Record<string, DomainTextSpec<TTick, InputSchema["Type"]>> = Record<never, never>,
+	TEvents extends Record<string, DomainEventSpec<Schema.Top, TTick>> = Record<never, never>,
 >(
 	// biome-ignore lint/suspicious/noExplicitAny: accepts any Pi Roam plugin instance regardless of name literal
 	plugin: Plugin<any>,
-	config: DomainThingConfig<Agg, Views, TTick, InputSchema, IdField>,
-): DomainThing<Agg, Views, TTick, InputSchema, IdField> {
+	config: DomainThingConfig<Agg, Views, TTick, InputSchema, IdField, TTexts, TEvents>,
+): DomainThing<Agg, Views, TTick, InputSchema, IdField, TTexts, TEvents> {
+	validateDomainThingConfig(config);
 	const tickNames = Object.keys(config.ticks) as Array<TTick>;
-	if (tickNames.length === 0) {
-		throw new Error(`defineDomainThing("${config.name}"): at least one tick is required.`);
-	}
 	const defaultReadTick = (config.readTick ??
 		(tickNames.includes("read" as TTick) ? ("read" as TTick) : tickNames[0])) as TTick;
 	const defaultWriteTick = (config.writeTick ??
@@ -277,7 +192,7 @@ export function defineDomainThing<
 		const declaredEventTags = new Set(Cmd.events.map((ev) => ev.tag));
 		const outcomeSchema = buildOutcomeSchema(replySchema, rejectionSchemas);
 		const methodName = camelCaseTag(Cmd.tag);
-		const tick = (config.commandTicks?.[Cmd.tag] ?? defaultWriteTick) as TTick;
+		const tick = (config.commandTicks?.[Cmd.tag as DomainCommandTagOf<Agg>] ?? defaultWriteTick) as TTick;
 		const wireArgsSchema = toPiSchema(argsSchema);
 		const wireOutcomeSchema = toPiSchema(outcomeSchema);
 
@@ -304,13 +219,41 @@ export function defineDomainThing<
 	// Compile optional Chord push events
 	const compiledEvents: Record<string, DomainEventSpec<Schema.Top, TTick>> = {};
 	const eventMembers: Record<string, PiSchema> = {};
-	for (const [eventName, spec] of Object.entries(config.events ?? {})) {
+	for (const [eventName, spec] of Object.entries(config.events ?? {}) as Array<
+		[string, DomainEventSpec<Schema.Top, TTick>]
+	>) {
 		compiledEvents[eventName] = spec;
 		eventMembers[eventName] = toPiSchema(spec.schema);
 		if (spec.tick !== undefined) {
 			grantMember(spec.tick, eventName);
 		}
 	}
+
+	// Compile collaborative shared texts (`plugin.text`) -> state/methods/events/ticks
+	const compiledTextsBundle = compileDomainTexts(plugin, config.texts, defaultReadTick, defaultWriteTick, grantMember);
+	const claimedMembers = assertNoMemberCollisions(
+		config.name,
+		assertNoMemberCollisions(
+			config.name,
+			assertNoMemberCollisions(config.name, new Map(), stateMembers, "views"),
+			methodMembers,
+			"commands",
+		),
+		eventMembers,
+		"events",
+	);
+	assertNoMemberCollisions(config.name, claimedMembers, compiledTextsBundle.stateMembers, "texts.state");
+	assertNoMemberCollisions(config.name, claimedMembers, compiledTextsBundle.methodMembers, "texts.methods");
+	assertNoMemberCollisions(config.name, claimedMembers, compiledTextsBundle.eventMembers, "texts.events");
+	Object.assign(stateMembers, compiledTextsBundle.stateMembers);
+	Object.assign(methodMembers, compiledTextsBundle.methodMembers);
+	Object.assign(eventMembers, compiledTextsBundle.eventMembers);
+	validateDomainToolVerbs(
+		config.name,
+		Object.keys(compiledViews),
+		Object.keys(compiledCommands),
+		compiledTextsBundle.compiledTexts,
+	);
 
 	// Merge tick definitions with compiled `gives` lists
 	const mergedTicks: Record<string, DomainTickSpec> = {};
@@ -335,6 +278,8 @@ export function defineDomainThing<
 		...(config.placeAtLeast !== undefined ? { placeAtLeast: config.placeAtLeast } : {}),
 		...(config.override !== undefined ? { override: config.override } : {}),
 		...(config.appliesOnlyBelow !== undefined ? { appliesOnlyBelow: config.appliesOnlyBelow } : {}),
+		...(config.implements !== undefined ? { implements: config.implements } : {}),
+		...(config.summary !== undefined ? { summary: config.summary } : {}),
 		state: stateMembers,
 		methods: methodMembers,
 		...(Object.keys(eventMembers).length > 0 ? { events: eventMembers } : {}),
@@ -360,7 +305,7 @@ export function defineDomainThing<
 		};
 	};
 
-	return {
+	const compiledThing: DomainThing<Agg, Views, TTick, InputSchema, IdField, TTexts, TEvents> = {
 		name: config.name,
 		plugin,
 		kind,
@@ -373,12 +318,24 @@ export function defineDomainThing<
 			Record<keyof Views & string, DomainViewSpec<Views[keyof Views & string], TTick>>
 		>,
 		commands: compiledCommands,
-		events: compiledEvents,
+		events: compiledEvents as Readonly<TEvents>,
+		texts: compiledTextsBundle.compiledTexts as Readonly<{
+			readonly [K in keyof TTexts & string]: CompiledDomainTextSpec<TTick>;
+		}>,
+		...(config.implements !== undefined ? { implements: config.implements } : {}),
+		...(config.summary !== undefined ? { summary: config.summary } : {}),
 		tickNames,
 		readTick: defaultReadTick,
 		writeTick: defaultWriteTick,
+		storeVersion: config.storeVersion ?? 1,
+		...(config.migrateStore !== undefined ? { migrateStore: config.migrateStore } : {}),
 		storedRecordSchema,
 		wireStoredRecordSchema,
-		makeEmptyRecord,
+		makeEmptyRecord: makeEmptyRecord as () => DomainStoredRecord<AggregateStateOf<Agg>, DomainViewsStateMap<Views>>,
 	};
+	getThingCodecs(compiledThing as AnyDomainThing);
+	for (const cmdSpec of Object.values(compiledCommands)) {
+		getCommandCodecs(cmdSpec);
+	}
+	return compiledThing;
 }

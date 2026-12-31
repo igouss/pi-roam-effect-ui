@@ -1,29 +1,21 @@
 import {
 	type AnyKind,
 	type Contract,
-	type GroupId,
-	type KindName,
 	Locate,
 	LocateAnswer,
 	ManagedRow,
 	ManagedThingsList,
 	Me,
 	type ParamsOf,
-	type PersonId,
 	PublicBase,
 	SelectionList,
 	SelectionRow,
-	type SessionId,
-	str,
 	TargetNames,
 	TargetThing,
 	TargetWorkspace,
-	type ThingId,
 	ThingListRow,
 	ThingsList,
-	type ViewId,
 	Workspace,
-	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import * as Cause from "effect/Cause";
 import type * as Duration from "effect/Duration";
@@ -35,7 +27,7 @@ import type * as Reactivity from "effect/reactivity/Reactivity";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Query from "effect/ui/Query";
-import { PiChord } from "./chord.ts";
+import { type ChordStateKeyOf, PiChord } from "./chord.ts";
 import {
 	ChordFailedError,
 	type ChordQueryError,
@@ -43,7 +35,17 @@ import {
 	type ChordUnavailableError,
 	isChordUnavailableError,
 } from "./errors.ts";
-import { contractReadSnapshotSchema, fromPiSchema } from "./schema.ts";
+import {
+	contractReadSnapshotSchema,
+	fromPiSchema,
+	PiGroupIdSchema as GroupIdSchema,
+	PiKindNameSchema as KindNameSchema,
+	PiPersonIdSchema as PersonIdSchema,
+	PiSessionIdSchema as SessionIdSchema,
+	PiThingIdSchema as ThingIdSchema,
+	PiViewIdSchema as ViewIdSchema,
+	PiWorkspaceIdSchema as WorkspaceIdSchema,
+} from "./schema.ts";
 
 export interface ChordHoldQueryOptions<
 	Name extends string,
@@ -57,7 +59,7 @@ export interface ChordHoldQueryOptions<
 	readonly contract: C;
 	readonly args?: Args | undefined;
 	readonly params: (args: Query.Service.ArgsSchema<Args>["Type"]) => ParamsOf<C>;
-	readonly read: ReadonlyArray<string>;
+	readonly read: ReadonlyArray<ChordStateKeyOf<C>>;
 	readonly dataSchema: DataSchema;
 	readonly tickNames?: TTicks | undefined;
 	readonly error?: ErrorSchema | undefined;
@@ -163,21 +165,14 @@ export function defineChordHoldQuery<
 	>;
 }
 
-const WorkspaceIdSchema = fromPiSchema(str<WorkspaceId>(), { identifier: "WorkspaceId" });
-const ThingIdSchema = fromPiSchema(str<ThingId>(), { identifier: "ThingId" });
-const PersonIdSchema = fromPiSchema(str<PersonId>(), { identifier: "PersonId" });
-const SessionIdSchema = fromPiSchema(str<SessionId>(), { identifier: "SessionId" });
-const GroupIdSchema = fromPiSchema(str<GroupId>(), { identifier: "GroupId" });
-const KindNameSchema = fromPiSchema(str<KindName>(), { identifier: "KindName" });
-const ViewIdSchema = fromPiSchema(str<ViewId>(), { identifier: "ViewId" });
-
 export interface DefineThingQueryOptions<
 	Name extends string,
 	DataSchema extends Query.Service.NoServices,
 	TTicks extends ReadonlyArray<string> | undefined = undefined,
+	K extends Pick<AnyKind, "contract"> = Pick<AnyKind, "contract">,
 > {
 	readonly name: Name;
-	readonly read: ReadonlyArray<string>;
+	readonly read: ReadonlyArray<ChordStateKeyOf<K["contract"]>>;
 	readonly dataSchema: DataSchema;
 	readonly tickNames?: TTicks | undefined;
 	readonly linger?: boolean | undefined;
@@ -194,7 +189,7 @@ export function defineThingQuery<
 	const Name extends string,
 	DataSchema extends Query.Service.NoServices,
 	const TTicks extends ReadonlyArray<string> | undefined = undefined,
->(Kind: K, options: DefineThingQueryOptions<Name, DataSchema, TTicks>) {
+>(Kind: K, options: DefineThingQueryOptions<Name, DataSchema, TTicks, K>) {
 	return defineChordHoldQuery({
 		name: options.name,
 		contract: Kind.contract,
@@ -405,7 +400,7 @@ export const PublicBaseQuery = defineChordHoldQuery({
 	dataSchema: PublicBaseDataSchema,
 });
 
-/** Combined Layer providing all standard things-layer queries (requires `PiChord`). */
+/** Combined Layer providing core standard things-layer queries (requires `PiChord`). */
 export const StandardQueriesLayer = Layer.mergeAll(
 	WorkspaceQuery.layer,
 	ThingsListQuery.layer,

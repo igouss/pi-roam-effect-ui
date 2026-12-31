@@ -4,12 +4,13 @@
 
 import "../../src/kit/theme.css";
 import "../../src/kit/theme-overlays.css";
-import { defineFacet, type Host, type Principal, Translations } from "@earendil-works/pi-roam/v1";
+import { contribute, defineFacet, type Host, type Principal, Translations } from "@earendil-works/pi-roam/v1";
 import { pageHold, useHost, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef } from "react";
 import { createEffectUiPlatform } from "../../src/platform.ts";
 import { acquirePageHostTier, EffectUiDebugSinks, EffectUiPlatform } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { effectUiPlugin } from "./plugin.ts";
 
 function EffectUiHostLifecycle() {
 	const host = useHost();
@@ -32,15 +33,6 @@ function EffectUiHostLifecycle() {
 		tier.markReload();
 	}, [host, platform, translations]);
 
-	useEffect(() => {
-		if (platform === undefined) return;
-		const typedHost = host as unknown as Host<Principal>;
-		acquirePageHostTier(typedHost, platform);
-		return () => {
-			platform.disposeHostTier(typedHost);
-		};
-	}, [host, platform]);
-
 	return null;
 }
 
@@ -50,7 +42,15 @@ export default defineFacet((host, self) => {
 	host.serve(EffectUiPlatform, { compose: (table) => table[0]?.value });
 	host.serve(EffectUiDebugSinks, { compose: (table) => table.flatMap((item) => item.value) });
 
-	self.contribute(EffectUiPlatform, platform);
+	contribute(host, effectUiPlugin.id("platform"), (platformSelf) => {
+		platformSelf.open(
+			async () => platform,
+			async (opened) => {
+				opened.dispose();
+			},
+		);
+		platformSelf.contribute(EffectUiPlatform, platform);
+	});
 	pageHold(self, EffectUiHostLifecycle);
 	self.contribute(Translations, messages.translations);
 });

@@ -252,6 +252,15 @@ export class ChordHoldEntry extends Domain.Aggregate("ChordHoldEntry", {
 			(s.lingerPolicy === "Allowed" && s.takenGeneration === s.currentGeneration),
 		DisjointFollowSets: (s) => s._tag === "Unheld" || hasDisjointFollowSets(s.followedMembers, s.knownNonFollowable),
 	},
+	transitions: {
+		KeepPreservesTakenGeneration: ({ before, after, command }) =>
+			command._tag !== "BeginCallKeep" ||
+			before._tag !== "Held" ||
+			after._tag !== "Held" ||
+			after.takenGeneration === before.takenGeneration,
+		NonFollowableMonotonic: ({ before, after }) =>
+			before.knownNonFollowable.every((m) => after.knownNonFollowable.includes(m)),
+	},
 	commands: [
 		AcquireWatcher,
 		ReleaseWatcher,

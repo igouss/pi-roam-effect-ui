@@ -4,9 +4,11 @@
 import {
 	type Context as ChordContext,
 	type Contract,
+	type EventMember,
 	type Host,
 	isChordError,
 	type ParamsOf,
+	type Plugin,
 	type Reference,
 	type RefState,
 	type TickName,
@@ -15,6 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Query from "effect/ui/Query";
 import type { ChordCommandError, ChordQueryError } from "../errors.ts";
@@ -74,11 +77,39 @@ export interface EventsOptions<TTick extends TickName<Contract> | undefined = un
 	readonly linger?: boolean | undefined;
 }
 
+type LatestMembersOf<C extends Contract> = NonNullable<C["~shape"]>["history"] extends readonly [
+	...unknown[],
+	{ readonly members: infer M },
+]
+	? M
+	: undefined;
+
+/** State member keys declared on a Chord `Contract`'s current version (widens to `string` on untyped `Contract`). */
+export type ChordStateKeyOf<C extends Contract> = LatestMembersOf<C> extends { readonly state: infer St }
+	? string extends keyof St
+		? string
+		: keyof St & string
+	: string;
+
+/** Event member keys declared on a Chord `Contract`'s current version (widens to `string` on untyped `Contract`). */
+export type ChordEventKeyOf<C extends Contract> = LatestMembersOf<C> extends { readonly events?: infer Ev }
+	? string extends keyof NonNullable<Ev>
+		? string
+		: keyof NonNullable<Ev> & string
+	: string;
+
+/** Payload type of an `EventMember` on a Chord `Contract` (falls back to `unknown`). */
+export type ChordEventPayloadOf<C extends Contract, E extends string> = E extends keyof Reference<C>
+	? NonNullable<Reference<C>[E]> extends EventMember<infer A>
+		? A
+		: unknown
+	: unknown;
+
 export interface PiChordService {
 	readonly watch: <C extends Contract, TData = Record<string, unknown>, TTick extends string = string>(
 		Type: C,
 		params: ParamsOf<C>,
-		read: ReadonlyArray<string>,
+		read: ReadonlyArray<ChordStateKeyOf<C>>,
 		options?: WatchOptions,
 	) => Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError>;
 	readonly call: <C extends Contract, A, TTick extends TickName<C> | undefined = undefined>(
@@ -86,11 +117,16 @@ export interface PiChordService {
 		params: ParamsOf<C>,
 		options: Omit<CallOptions<C, TTick, A>, "mapError">,
 	) => Effect.Effect<A, ChordCommandError>;
-	readonly events: <C extends Contract, A = unknown, TTick extends TickName<C> | undefined = undefined>(
+	readonly events: <
+		C extends Contract,
+		E extends ChordEventKeyOf<C> = ChordEventKeyOf<C>,
+		A = ChordEventPayloadOf<C, E>,
+		TTick extends TickName<C> | undefined = undefined,
+	>(
 		Type: C,
 		params: ParamsOf<C>,
 		options: {
-			readonly event: string;
+			readonly event: E;
 			readonly tick?: TTick | undefined;
 			readonly linger?: boolean | undefined;
 		},
@@ -100,6 +136,11 @@ export interface PiChordService {
 		params: ParamsOf<C>,
 		initial: HydratedHoldSource,
 	) => HydratedHoldPin;
+	readonly pinHydratedEffect: <C extends Contract>(
+		Type: C,
+		params: ParamsOf<C>,
+		initial: HydratedHoldSource,
+	) => Effect.Effect<HydratedHoldPin, never, Scope.Scope>;
 	readonly retry: <C extends Contract>(Type: C, params: ParamsOf<C>) => Effect.Effect<void>;
 	readonly drain: () => Effect.Effect<void>;
 	readonly markReload: () => Effect.Effect<void>;
@@ -107,15 +148,97 @@ export interface PiChordService {
 }
 
 /** Shared Chord reference manager service scoped per host instance. */
-export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/effect-ui/PiChord") {}
+export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/effect-ui/PiChord") {
+	static watch<C extends Contract, TData = Record<string, unknown>, TTick extends string = string>(
+		Type: C,
+		params: ParamsOf<C>,
+		read: ReadonlyArray<ChordStateKeyOf<C>>,
+		options?: WatchOptions,
+	): Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError, PiChord> {
+		return Stream.unwrap(Effect.map(PiChord, (chord) => chord.watch<C, TData, TTick>(Type, params, read, options)));
+	}
+
+	static call<C extends Contract, A, TTick extends TickName<C> | undefined = undefined>(
+		Type: C,
+		params: ParamsOf<C>,
+		options: Omit<CallOptions<C, TTick, A>, "mapError">,
+	): Effect.Effect<A, ChordCommandError, PiChord> {
+		return Effect.flatMap(PiChord, (chord) => chord.call<C, A, TTick>(Type, params, options));
+	}
+
+	static events<
+		C extends Contract,
+		E extends ChordEventKeyOf<C> = ChordEventKeyOf<C>,
+		A = ChordEventPayloadOf<C, E>,
+		TTick extends TickName<C> | undefined = undefined,
+	>(
+		Type: C,
+		params: ParamsOf<C>,
+		options: {
+			readonly event: E;
+			readonly tick?: TTick | undefined;
+			readonly linger?: boolean | undefined;
+		},
+	): Stream.Stream<A, ChordQueryError, PiChord> {
+		return Stream.unwrap(Effect.map(PiChord, (chord) => chord.events<C, E, A, TTick>(Type, params, options)));
+	}
+
+	static pinHydratedScoped<C extends Contract>(
+		Type: C,
+		params: ParamsOf<C>,
+		initial: HydratedHoldSource,
+	): Effect.Effect<HydratedHoldPin, never, PiChord | Scope.Scope> {
+		return Effect.flatMap(PiChord, (chord) => chord.pinHydratedEffect(Type, params, initial));
+	}
+
+	static retry<C extends Contract>(Type: C, params: ParamsOf<C>): Effect.Effect<void, never, PiChord> {
+		return Effect.flatMap(PiChord, (chord) => chord.retry(Type, params));
+	}
+
+	static readonly drain: Effect.Effect<void, never, PiChord> = Effect.flatMap(PiChord, (chord) => chord.drain());
+	static readonly markReload: Effect.Effect<void, never, PiChord> = Effect.flatMap(PiChord, (chord) =>
+		chord.markReload(),
+	);
+	static readonly stats: Effect.Effect<PiChordStats, never, PiChord> = Effect.flatMap(PiChord, (chord) =>
+		chord.stats(),
+	);
+}
 
 /** Canonical Map key for flat Chord contract params (entries sorted by key, JSON-encoded). */
 export function paramsKey(params: object): string {
 	return JSON.stringify(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-export function contractAllowsLinger(_Type: Contract): boolean {
-	return true;
+const neverLingeringContracts = new WeakSet<Contract>();
+
+/** Marks a remote contract as never lingering (released at microtask end when unused). */
+export function markNeverLingers<C extends Contract>(contract: C): C {
+	neverLingeringContracts.add(contract);
+	return contract;
+}
+
+/** Whether references to `Type` may linger after their last user leaves. */
+export function contractAllowsLinger(Type: Contract): boolean {
+	return !neverLingeringContracts.has(Type);
+}
+
+/**
+ * Declares a remote contract on `plugin` and mirrors `{ linger: false }` into
+ * `PiChord`'s `neverLingeringContracts` registry so both Pi Roam's `HeldStore`
+ * and `PiChord` release unused references at microtask end.
+ */
+export function defineRemoteContract<const P extends string, const S extends string, Decl>(
+	plugin: Plugin<P>,
+	short: S,
+	declaration: Decl,
+	options?: { readonly linger?: false },
+): Contract {
+	// biome-ignore lint/suspicious/noExplicitAny: forwards directly to Pi Roam plugin.remote overloads
+	const contract = (plugin.remote as any)(short, declaration, options) as Contract;
+	if (options?.linger === false) {
+		markNeverLingers(contract);
+	}
+	return contract;
 }
 
 export function namesNoFollowedMember(error: unknown): boolean {

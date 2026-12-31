@@ -1,5 +1,27 @@
-import { checkValue, equal, type Schema as PiSchema, type Static, unsafe } from "@earendil-works/pi-roam/v1";
+import {
+	checkValue,
+	EpochMs,
+	equal,
+	GroupId,
+	KeptFrom,
+	KindName,
+	PersonId,
+	type Schema as PiSchema,
+	SessionId,
+	type Static,
+	ThingId,
+	ThingOrWorkspaceId,
+	unsafe,
+	ViewId,
+	WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
+import {
+	isPlainRecord,
+	normalizeChordJsonSchema,
+	ORIGIN_PI_SCHEMAS,
+	prepareAstForPiJsonSchema,
+} from "./schema-normalize.ts";
 
 export interface FromPiSchemaOptions {
 	readonly identifier?: string | undefined;
@@ -14,115 +36,37 @@ function defaultIdentifier(piSchema: PiSchema): string {
 	return "PiSchema";
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-	const proto = Object.getPrototypeOf(value);
-	return proto === Object.prototype || proto === null;
-}
-
-/**
- * Recursively normalizes an Effect `Schema.toJsonSchemaDocument` node into
- * Chord's strict contract vocabulary (`dist/contracts/snapshot.js`):
- * - strips `$schema`
- * - maps `oneOf` -> `anyOf`
- * - maps open record objects (`additionalProperties: { ... }` without `properties`)
- *   to `patternProperties: { "^.*$": ... }`
- * - closes struct objects (`additionalProperties: false`) so Chord `method({ accepts })` passes
- */
-function normalizeChordJsonSchema(node: unknown): unknown {
-	if (typeof node === "boolean") return node;
-	if (!isPlainRecord(node)) return node;
-
-	const out: Record<string, unknown> = {};
-	for (const [key, value] of Object.entries(node)) {
-		if (key === "$schema") continue;
-		if (key === "oneOf" && Array.isArray(value)) {
-			const existingAnyOf = Array.isArray(out.anyOf) ? out.anyOf : [];
-			out.anyOf = [...existingAnyOf, ...value.map(normalizeChordJsonSchema)];
-			continue;
-		}
-		if (key === "anyOf" && Array.isArray(value)) {
-			const existingAnyOf = Array.isArray(out.anyOf) ? out.anyOf : [];
-			out.anyOf = [...existingAnyOf, ...value.map(normalizeChordJsonSchema)];
-			continue;
-		}
-		if ((key === "allOf" || key === "prefixItems") && Array.isArray(value)) {
-			out[key] = value.map(normalizeChordJsonSchema);
-			continue;
-		}
-		if (key === "items") {
-			out.items = Array.isArray(value) ? value.map(normalizeChordJsonSchema) : normalizeChordJsonSchema(value);
-			continue;
-		}
-		if (key === "additionalItems") {
-			out.additionalItems = normalizeChordJsonSchema(value);
-			continue;
-		}
-		if ((key === "properties" || key === "patternProperties" || key === "$defs") && isPlainRecord(value)) {
-			const mapped: Record<string, unknown> = {};
-			for (const [propKey, propSchema] of Object.entries(value)) {
-				mapped[propKey] = normalizeChordJsonSchema(propSchema);
-			}
-			out[key] = mapped;
-			continue;
-		}
-		if (key === "additionalProperties") {
-			out.additionalProperties = typeof value === "boolean" ? value : normalizeChordJsonSchema(value);
-			continue;
-		}
-		out[key] = value;
-	}
-
-	const hasProperties = "properties" in out;
-	const hasPatternProperties = "patternProperties" in out;
-	const isObject = out.type === "object" || hasProperties;
-
-	// Open record schema (`Schema.Record(Schema.String, V)`): convert to patternProperties
-	// so Chord's `isOpenObject` recognizes it as a record and allows it in method args.
-	if (isObject && !hasProperties && !hasPatternProperties) {
-		if (isPlainRecord(out.additionalProperties)) {
-			const valueSchema = out.additionalProperties;
-			delete out.additionalProperties;
-			out.type = "object";
-			out.patternProperties = { "^.*$": valueSchema };
-			return out;
-		}
-		if (out.additionalProperties === undefined || out.additionalProperties === true) {
-			delete out.additionalProperties;
-			out.type = "object";
-			out.patternProperties = { "^.*$": {} };
-			return out;
-		}
-	}
-
-	// Struct/object schema: close `additionalProperties: false` when omitted or open (`true`)
-	// because Effect 4 emits `"additionalProperties": true` for `Schema.Struct(...)`.
-	if (
-		isObject &&
-		!hasPatternProperties &&
-		(out.additionalProperties === undefined || out.additionalProperties === true)
-	) {
-		out.additionalProperties = false;
-	}
-
-	return out;
-}
-
 /**
  * Compiles an `effect/Schema` directly into a Chord/Pi Roam `PiSchema<S["Encoded"]>`
- * via `Schema.toJsonSchemaDocument`, normalizing to Chord's snapshot vocabulary.
- * Makes `effect/Schema` and `@alchemy.run/domain` the single full-stack source of truth.
+ * via `Schema.toJsonSchemaDocument`, normalizing to Chord's snapshot vocabulary,
+ * preserving `Schema.optional` exact semantics (omitted key, never `null`), and
+ * round-tripping `fromPiSchema(...)` definitions losslessly.
  */
 export function toPiSchema<S extends Schema.Top>(schema: S): PiSchema<S["Encoded"]> {
-	const doc = Schema.toJsonSchemaDocument(schema);
-	const root = normalizeChordJsonSchema(doc.schema);
+	if (!Schema.isSchema(schema)) {
+		throw new TypeError(
+			"toPiSchema: expected an effect/Schema instance. If you already have a Pi Roam JSON Schema, pass it directly or wrap it with fromPiSchema(...).",
+		);
+	}
+	const { ast: preparedAst, placeholders } = prepareAstForPiJsonSchema(schema.ast);
+	const doc = Schema.toJsonSchemaDocument(Schema.make(preparedAst));
+	const extraDefs: Record<string, unknown> = {};
+	const root = normalizeChordJsonSchema(doc.schema, placeholders, extraDefs);
 	const defsEntries = Object.entries(doc.definitions);
-	if (isPlainRecord(root) && defsEntries.length > 0) {
-		const existingDefs = isPlainRecord(root.$defs) ? root.$defs : {};
-		const mergedDefs: Record<string, unknown> = { ...existingDefs };
-		for (const [defName, defSchema] of defsEntries) {
-			mergedDefs[defName] = normalizeChordJsonSchema(defSchema);
+	const mergedDefs: Record<string, unknown> = {};
+	if (isPlainRecord(root) && isPlainRecord(root.$defs)) {
+		for (const [k, v] of Object.entries(root.$defs)) {
+			if (!placeholders.has(k)) mergedDefs[k] = v;
 		}
+	}
+	for (const [defName, defSchema] of defsEntries) {
+		if (placeholders.has(defName)) continue;
+		mergedDefs[defName] = normalizeChordJsonSchema(defSchema, placeholders, extraDefs);
+	}
+	for (const [k, v] of Object.entries(extraDefs)) {
+		mergedDefs[k] = v;
+	}
+	if (isPlainRecord(root) && Object.keys(mergedDefs).length > 0) {
 		return unsafe<S["Encoded"]>({ ...root, $defs: mergedDefs });
 	}
 	return unsafe<S["Encoded"]>(root as PiSchema);
@@ -131,20 +75,40 @@ export function toPiSchema<S extends Schema.Top>(schema: S): PiSchema<S["Encoded
 /**
  * Wraps a `@earendil-works/pi-schema` definition as an `effect/Schema` codec
  * with `DecodingServices = never` and `EncodingServices = never` (satisfying
- * `Query.Service.NoServices`).
+ * `Query.Service.NoServices`). Records original `piSchema` metadata so
+ * `toPiSchema(fromPiSchema(piSchema))` round-trips losslessly.
  */
 export function fromPiSchema<S extends PiSchema>(
 	piSchema: S,
 	options?: FromPiSchemaOptions,
 ): Schema.declare<Static<S>> {
+	if (Schema.isSchema(piSchema) || (typeof piSchema !== "boolean" && !isPlainRecord(piSchema))) {
+		throw new TypeError(
+			"fromPiSchema: expected a Pi Roam JSON Schema definition (not an effect/Schema instance; use toPiSchema(...) to compile an effect/Schema).",
+		);
+	}
 	const label = options?.identifier ?? defaultIdentifier(piSchema);
-	return Schema.declare<Static<S>>((u): u is Static<S> => checkValue(piSchema, u) === undefined, {
+	const declared = Schema.declare<Static<S>>((u): u is Static<S> => checkValue(piSchema, u) === undefined, {
 		identifier: label,
 		expected: label,
 		toEquivalence: () => (a, b) => equal(a, b),
 		toCodecJson: () => undefined,
 	});
+	ORIGIN_PI_SCHEMAS.set(declared.ast, piSchema);
+	return declared;
 }
+
+/** Canonical lossless Effect Schema codecs for Pi Roam's branded wire IDs (`DecodingServices = never`). */
+export const PiWorkspaceIdSchema = fromPiSchema(WorkspaceId, { identifier: "WorkspaceId" });
+export const PiThingIdSchema = fromPiSchema(ThingId, { identifier: "ThingId" });
+export const PiThingOrWorkspaceIdSchema = fromPiSchema(ThingOrWorkspaceId, { identifier: "ThingOrWorkspaceId" });
+export const PiPersonIdSchema = fromPiSchema(PersonId, { identifier: "PersonId" });
+export const PiGroupIdSchema = fromPiSchema(GroupId, { identifier: "GroupId" });
+export const PiSessionIdSchema = fromPiSchema(SessionId, { identifier: "SessionId" });
+export const PiKindNameSchema = fromPiSchema(KindName, { identifier: "KindName" });
+export const PiViewIdSchema = fromPiSchema(ViewId, { identifier: "ViewId" });
+export const PiEpochMsSchema = fromPiSchema(EpochMs, { identifier: "EpochMs" });
+export const PiKeptFromSchema = fromPiSchema(KeptFrom, { identifier: "KeptFrom" });
 
 export type PiSchemaStructFields<T extends Record<string, PiSchema>> = {
 	readonly [K in keyof T]: Schema.declare<Static<T[K]>>;

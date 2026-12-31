@@ -12,6 +12,7 @@ import {
 	domainThingWeb,
 	Elanor,
 	matchQueryResult,
+	PiKeptFromSchema,
 	PiUi,
 	registerThingPage,
 	Ui,
@@ -19,13 +20,9 @@ import {
 import { messages, SmokeDoc, SmokeDocView } from "./contract.ts";
 import type { NotesTooLong, TitleEmpty } from "./domain.ts";
 
-/** Fully typed client derived automatically from `SmokeDoc`, with optimistic toggle patching. */
+/** Fully typed client derived automatically from `SmokeDoc`, with zero-duplication optimistic prediction. */
 export const smokeWeb = domainThingWeb(SmokeDoc, {
-	optimistic: {
-		ToggleSmokeDoc: {
-			doc: (doc, { enabled }) => ({ ...doc, enabled }),
-		},
-	},
+	optimistic: "predict",
 });
 
 const formatDomainError = (error: DomainCommandFailure<TitleEmpty | NotesTooLong>): string => {
@@ -79,7 +76,7 @@ export const SmokeDocSettings = Html.component({
 		workspace: Schema.String,
 		thing: Schema.String,
 		readOnly: Schema.optional(Schema.Boolean),
-		kept: Schema.optional(Schema.Unknown),
+		kept: Schema.optional(Schema.NullOr(PiKeptFromSchema)),
 	}),
 	model: Schema.Struct({
 		draft: SettingsDraft,

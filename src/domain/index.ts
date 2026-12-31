@@ -3,10 +3,6 @@
 // Never imports the root `@alchemy.run/domain` barrel or `@alchemy.run/domain/Model`,
 // which pull in `effect/ConfigProvider` (`import.meta?.env`).
 
-import { make as makeRequestContext } from "@alchemy.run/domain/RequestContext";
-import type { ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import * as Schema from "effect/Schema";
-
 export {
 	type Any as AnyAggregate,
 	type DecideContext,
@@ -46,21 +42,22 @@ export {
 	type StateOf as ViewStateOf,
 } from "@alchemy.run/domain/View";
 
-export const ThingCallInfoSchema = Schema.Struct({
-	thing: Schema.String as unknown as Schema.Codec<ThingId, string>,
-	workspace: Schema.String as unknown as Schema.Codec<WorkspaceId, string>,
-	caller: Schema.Unknown,
-	granted: Schema.Array(Schema.String),
-});
-export type ThingCallInfo = typeof ThingCallInfoSchema.Type;
-
-/**
- * Ambient Pi Roam call metadata provided automatically inside `decide` handlers
- * when a domain command executes via `serveDomainThing` or `createDomainScene`.
- */
-export class CurrentThingCall extends makeRequestContext<CurrentThingCall>()(
-	"igouss.effect-ui/CurrentThingCall",
+export {
+	PiEpochMsSchema,
+	PiGroupIdSchema,
+	PiKindNameSchema,
+	PiPersonIdSchema,
+	PiSessionIdSchema,
+	PiThingIdSchema,
+	PiThingOrWorkspaceIdSchema,
+	PiViewIdSchema,
+	PiWorkspaceIdSchema,
+} from "../schema.ts";
+export {
+	CurrentThingCall,
+	type ThingCallInfo,
 	ThingCallInfoSchema,
-) {}
-
+	ThingCallMiddleware,
+} from "./call-context.ts";
+export * from "./texts.ts";
 export * from "./thing.ts";
