@@ -68,6 +68,12 @@ export interface HydratedHoldPin {
 	readonly unpin: () => void;
 }
 
+export interface EventsOptions<TTick extends TickName<Contract> | undefined = undefined> {
+	readonly event: string;
+	readonly tick?: TTick | undefined;
+	readonly linger?: boolean | undefined;
+}
+
 export interface PiChordService {
 	readonly watch: <C extends Contract, TData = Record<string, unknown>, TTick extends string = string>(
 		Type: C,
@@ -80,6 +86,15 @@ export interface PiChordService {
 		params: ParamsOf<C>,
 		options: Omit<CallOptions<C, TTick, A>, "mapError">,
 	) => Effect.Effect<A, ChordCommandError>;
+	readonly events: <C extends Contract, A = unknown, TTick extends TickName<C> | undefined = undefined>(
+		Type: C,
+		params: ParamsOf<C>,
+		options: {
+			readonly event: string;
+			readonly tick?: TTick | undefined;
+			readonly linger?: boolean | undefined;
+		},
+	) => Stream.Stream<A, ChordQueryError>;
 	readonly pinHydrated: <C extends Contract>(
 		Type: C,
 		params: ParamsOf<C>,
@@ -298,7 +313,8 @@ export type WatchCursorState =
 	| {
 			readonly _tag: "Open";
 			readonly emittedLive: boolean;
-			readonly lastSnapshotKey: string | undefined;
+			readonly lastGranted: ReadonlySet<string> | undefined;
+			readonly lastValues: ReadonlyArray<unknown> | undefined;
 			readonly memberWatches: ReadonlyMap<string, { readonly source: AnyWatchable; readonly stop: AbortController }>;
 	  }
 	| { readonly _tag: "Closed" };

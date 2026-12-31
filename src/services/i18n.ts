@@ -24,6 +24,7 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as UiAtom from "effect/ui/UiAtom";
 import { getState, makeState, modifyState } from "../state.ts";
 
 const EMPTY_TRANSLATIONS: TranslationIndex = {
@@ -47,6 +48,7 @@ const preferredLanguages = (): readonly string[] => {
 
 export interface PiI18nService {
 	readonly languageAtom: Atom.Atom<Language | undefined>;
+	readonly languageShared: UiAtom.Shared<"pi.i18n/language", Language | undefined>;
 	readonly language: () => Language | undefined;
 	readonly render: (data: MessageData) => string;
 	readonly translator: <N extends string, M>(catalog: Messages<N, M>) => Translator<N, M>;
@@ -81,6 +83,7 @@ export const createPiI18n = (
 	}
 
 	const languageAtom = Atom.make<Language | undefined>(initialLanguage).pipe(Atom.keepAlive);
+	const languageShared = UiAtom.share(languageAtom, { name: "pi.i18n/language" });
 	const unmount = registry.mount(languageAtom);
 	const controller = new AbortController();
 	const lifecycleRef = makeState<I18nLifecycleState>({ _tag: "Starting", controller });
@@ -123,6 +126,7 @@ export const createPiI18n = (
 
 	return {
 		languageAtom,
+		languageShared,
 		language: () => registry.get(languageAtom),
 		render: (data) => {
 			const current = registry.get(languageAtom);
@@ -158,10 +162,12 @@ export const createStaticPiI18n = (initialLanguage: Language | string = "en"): P
 
 	const registry = AtomRegistry.make();
 	const languageAtom = Atom.make<Language | undefined>(current).pipe(Atom.keepAlive);
+	const languageShared = UiAtom.share(languageAtom, { name: "pi.i18n/language" });
 	const unmount = registry.mount(languageAtom);
 
 	return {
 		languageAtom,
+		languageShared,
 		language: () => registry.get(languageAtom),
 		render: (data) => {
 			const lang = registry.get(languageAtom);

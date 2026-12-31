@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { plugin } from "@earendil-works/pi-roam/v1";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { SmokeDoc } from "../examples/smoke-consumer/contract.ts";
 import {
@@ -16,7 +19,9 @@ import {
 	TitleEmpty,
 	ToggleSmokeDoc,
 } from "../examples/smoke-consumer/domain.ts";
-import { executeDomainCommand, foldDomainEvents } from "../src/domain/thing.ts";
+import { executeDomainCommand, foldDomainEvents, tryExecuteDomainCommandSync } from "../src/domain/execute.ts";
+import { Aggregate, Command, Event, View } from "../src/domain/index.ts";
+import { defineDomainThing } from "../src/domain/thing.ts";
 import { makeDomainTestHarness, makeDomainWebTestLayer } from "../src/testing/index.ts";
 import { domainThingToolVerbs } from "../src/worker/index.ts";
 
@@ -156,29 +161,15 @@ describe("full-stack @alchemy.run/domain -> Pi Roam compiler", () => {
 
 		await Effect.runPromise(
 			Effect.gen(function* () {
-				const watchSvc = (yield* webClient.queries.doc) as (args: {
-					readonly workspace: string;
-					readonly thing: string;
-				}) => Stream.Stream<{
-					readonly data: { readonly title: string; readonly enabled: boolean; readonly notes: string };
-					readonly can: Readonly<Record<string, boolean>>;
-				}>;
-				const execConfigure = (yield* webClient.commands.ConfigureSmokeDoc) as (args: {
-					readonly workspace: string;
-					readonly thing: string;
-					readonly title: string;
-					readonly notes: string;
-				}) => Effect.Effect<
-					{ readonly version: number; readonly reply: { readonly updatedVersion: number } },
-					unknown
-				>;
+				const watchSvc = yield* webClient.queries.doc;
+				const execConfigure = yield* webClient.commands.ConfigureSmokeDoc;
 				const firstLoaded = yield* Deferred.make<void>();
 
 				const fiber = yield* watchSvc({ workspace: "ws-e2e", thing: "doc-e2e" }).pipe(
 					Stream.take(2),
 					Stream.tap((snap) =>
 						Effect.gen(function* () {
-							snapshots.push(snap as (typeof snapshots)[number]);
+							snapshots.push(snap);
 							if (snapshots.length === 1) {
 								yield* Deferred.succeed(firstLoaded, undefined);
 							}
@@ -208,12 +199,119 @@ describe("full-stack @alchemy.run/domain -> Pi Roam compiler", () => {
 					title: "Updated",
 					notes: "Live!",
 				});
-				assert.equal((accepted as { readonly version: number }).version, 2);
+				assert.equal(accepted.version, 2);
 
 				yield* Fiber.join(fiber);
 				assert.deepEqual(snapshots[1]?.data, { title: "Updated", enabled: true, notes: "Live!" });
 				assert.equal(harness.getEvents().length, 1);
 			}).pipe(Effect.provide(layer), Effect.scoped) as Effect.Effect<void, unknown>,
 		);
+	});
+
+	it("enforces transitions, deterministic Clock, View.evolve 3-arg HandlerContext, and sync fast-path", async () => {
+		const testPlugin = plugin("igouss.test-domain");
+		class ItemStamped extends Event("ItemStamped", { atMillis: Schema.Number }) {}
+		class SetCount extends Command("SetCount", {
+			input: { itemId: Schema.String, count: Schema.Int },
+			events: [ItemStamped],
+		}) {}
+		class StampEffect extends Command("StampEffect", {
+			input: { itemId: Schema.String },
+			events: [ItemStamped],
+		}) {}
+		class ItemAgg extends Aggregate("ItemAgg", {
+			id: Schema.String,
+			state: Schema.Struct({ count: Schema.Int, lastAt: Schema.Number }),
+			initial: { count: 0, lastAt: 0 },
+			commands: [SetCount, StampEffect],
+			keyOf: (cmd) => cmd.itemId,
+			transitions: {
+				NoJumpOverTen: ({ before, after, command }) =>
+					command._tag !== "SetCount" || after.count - before.count <= 10,
+			},
+			decide: {
+				SetCount: (_state, cmd) => [new ItemStamped({ atMillis: cmd.count })],
+				StampEffect: () =>
+					Effect.gen(function* () {
+						const now = yield* DateTime.now;
+						return [new ItemStamped({ atMillis: DateTime.toEpochMillis(now) })];
+					}),
+			},
+			evolve: {
+				ItemStamped: (_state, event) => ({ count: event.atMillis, lastAt: event.atMillis }),
+			},
+		}) {}
+		let sawEnvelopeAt: number | undefined;
+		class ItemView extends View("ItemView", {
+			from: [ItemAgg],
+			key: ItemAgg,
+			state: Schema.Struct({ lastAt: Schema.Number }),
+			initial: { lastAt: 0 },
+			evolve: {
+				ItemStamped: (_v, event, ctx) => {
+					sawEnvelopeAt = DateTime.toEpochMillis(ctx.envelope.at);
+					return { lastAt: event.atMillis };
+				},
+			},
+		}) {}
+
+		const ItemThing = defineDomainThing(testPlugin, {
+			name: "item",
+			aggregate: ItemAgg,
+			idField: "itemId",
+			views: { item: ItemView },
+			ticks: {
+				read: { label: { namespace: "igouss.test-domain", key: "r", params: [] } },
+				edit: { label: { namespace: "igouss.test-domain", key: "e", params: [] } },
+			},
+		});
+
+		const fixedNow = DateTime.makeUnsafe(1_700_000_000_000);
+		// Sync fast path succeeds on pure decide + transition
+		const syncRes = tryExecuteDomainCommandSync(
+			ItemThing,
+			ItemThing.makeEmptyRecord(),
+			"i-1",
+			"SetCount",
+			{ count: 5 },
+			{ now: fixedNow },
+		);
+		assert.equal(syncRes._tag, "Sync");
+		assert.equal(sawEnvelopeAt, 1_700_000_000_000);
+
+		// Transition violation throws DomainInvariantViolation
+		assert.throws(() =>
+			tryExecuteDomainCommandSync(
+				ItemThing,
+				ItemThing.makeEmptyRecord(),
+				"i-1",
+				"SetCount",
+				{ count: 50 },
+				{ now: fixedNow },
+			),
+		);
+
+		// Effectful decide returns Async from sync fast-path and uses deterministic Clock in executeDomainCommand
+		const asyncRes = tryExecuteDomainCommandSync(
+			ItemThing,
+			ItemThing.makeEmptyRecord(),
+			"i-1",
+			"StampEffect",
+			{},
+			{ now: fixedNow },
+		);
+		assert.equal(asyncRes._tag, "Async");
+		const executed = await Effect.runPromise(
+			executeDomainCommand(
+				ItemThing,
+				ItemThing.makeEmptyRecord(),
+				"i-1",
+				"StampEffect",
+				{},
+				{ thing: "i-1" as never, workspace: "ws-1" as never, caller: {}, granted: ["read", "edit"] },
+				{ now: fixedNow },
+			),
+		);
+		assert.deepEqual(executed.nextRecord.state, { count: 1_700_000_000_000, lastAt: 1_700_000_000_000 });
 	});
 });

@@ -9,11 +9,13 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Schema from "effect/Schema";
 import * as Command from "effect/ui/Command";
+import * as UiAtom from "effect/ui/UiAtom";
 import { getAndSetState, getState, makeState, modifyState } from "../state.ts";
 
 export interface PiRouteService<P = unknown> {
 	readonly value: () => P;
 	readonly atom: Atom.Atom<P>;
+	readonly shared: UiAtom.Shared<"pi.route/value", P>;
 	readonly inner: () => readonly string[];
 	readonly go: (value: P, inner?: readonly string[]) => void;
 	readonly replace: (value: P, inner?: readonly string[]) => void;
@@ -84,6 +86,7 @@ export const createPiRoute = <P = unknown>(
 	const registry = providedRegistry ?? AtomRegistry.make();
 	const routeRef = makeState<ViewRoute<P>>(initial);
 	const atom = Atom.make<P>(initial.value).pipe(Atom.keepAlive);
+	const shared = UiAtom.share(atom, { name: "pi.route/value" });
 	const unmount = registry.mount(atom);
 	const lifecycleRef = makeState<RouteLifecycle>({
 		_tag: "Active",
@@ -94,6 +97,7 @@ export const createPiRoute = <P = unknown>(
 	return {
 		value: () => getState(routeRef).value,
 		atom,
+		shared,
 		inner: () => getState(routeRef).inner,
 		go: (value, inner) => {
 			const current = getState(routeRef);

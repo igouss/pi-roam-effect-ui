@@ -2,7 +2,7 @@
 // Eliminates `.tsx`, `react` imports, `icon: BoltIcon`, string slot IDs, and
 // Mode A/B split in consumer plugins.
 
-import type { Contract, FacetSelf, MessageData, ViewId, Workspace } from "@earendil-works/pi-roam/v1";
+import { type Contract, type FacetSelf, type MessageData, type ViewId, Workspace } from "@earendil-works/pi-roam/v1";
 import {
 	type AppProps,
 	appView,
@@ -96,6 +96,9 @@ export interface RegisterThingPageConfig {
 	readonly title: MessageData;
 	readonly icon: PiIconName | ComponentType;
 	readonly layer?: IslandExtraLayer | undefined;
+	readonly face?: unknown;
+	readonly configuration?: boolean | undefined;
+	readonly hiddenLine?: MessageData | undefined;
 	readonly views?: ReadonlyArray<RegisterThingViewSpec> | undefined;
 	readonly settings?:
 		| {
@@ -213,6 +216,9 @@ export function registerThingPage(
 	(thingPage as any)(self, kind, {
 		title: config.title,
 		icon,
+		...(config.face !== undefined ? { face: config.face } : {}),
+		...(config.configuration !== undefined ? { configuration: config.configuration } : {}),
+		...(config.hiddenLine !== undefined ? { hiddenLine: config.hiddenLine } : {}),
 		...(config.views !== undefined
 			? {
 					views: config.views.map((view) => ({
@@ -250,7 +256,7 @@ export function registerThingPage(
 	});
 }
 
-/** Registers a Pi Roam `workspaceView` backed by a pure Effect UI component. */
+/** Registers a Pi Roam `workspaceView` backed by a pure Effect UI component with automatic `props.held` hydration. */
 export function registerWorkspaceView<R extends Read<typeof Workspace> = readonly []>(
 	self: FacetSelf,
 	config: {
@@ -258,6 +264,10 @@ export function registerWorkspaceView<R extends Read<typeof Workspace> = readonl
 		readonly title: MessageData;
 		readonly icon: PiIconName | ComponentType;
 		readonly read?: R | undefined;
+		readonly area?: "main" | "side" | undefined;
+		readonly kinds?: ReadonlyArray<unknown> | undefined;
+		readonly nests?: boolean | undefined;
+		readonly keepMounted?: boolean | undefined;
 		readonly component: AnyMountableEffectComponent;
 		readonly extraLayer?: IslandExtraLayer | undefined;
 		readonly className?: string | undefined;
@@ -267,6 +277,7 @@ export function registerWorkspaceView<R extends Read<typeof Workspace> = readonl
 		createElement(EffectIsland, {
 			component: config.component,
 			props: { workspace: props.workspace },
+			hydrate: buildHydration(Workspace, { workspace: props.workspace }, props.held),
 			extraLayer: config.extraLayer,
 			islandKey: `workspace:${String(config.id)}:${props.workspace}`,
 			route: props.route as ViewRoute<unknown>,
@@ -278,6 +289,10 @@ export function registerWorkspaceView<R extends Read<typeof Workspace> = readonl
 		title: config.title,
 		icon: resolvePiIcon(config.icon),
 		read: config.read ?? [],
+		...(config.area !== undefined ? { area: config.area } : {}),
+		...(config.kinds !== undefined ? { kinds: config.kinds } : {}),
+		...(config.nests !== undefined ? { nests: config.nests } : {}),
+		...(config.keepMounted !== undefined ? { keepMounted: config.keepMounted } : {}),
 		component: Wrapper,
 	});
 }

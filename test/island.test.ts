@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import * as Effect from "effect/Effect";
 import * as Locator from "effect/ui/testing/Locator";
 import { SmokeDoc } from "../examples/smoke-consumer/contract.ts";
-import { SmokeDocConfigured } from "../examples/smoke-consumer/domain.ts";
+import { SmokeDocConfigured, TitleEmpty } from "../examples/smoke-consumer/domain.ts";
 import { SmokeDocScreen, SmokeDocSettings, SmokeDocStatus, smokeWeb } from "../examples/smoke-consumer/web.ts";
 import { createPiPaneVisibility, createPiViewport } from "../src/services/environment.ts";
 import { createPiRoute } from "../src/services/route.ts";
@@ -68,7 +68,7 @@ describe("island services & pure-.ts full-stack HtmlScene", () => {
 					.fail(smokeWeb.commands.ConfigureSmokeDoc, {
 						_tag: "DomainRejected",
 						command: "ConfigureSmokeDoc",
-						rejection: { _tag: "TitleEmpty" },
+						rejection: new TitleEmpty(),
 					})
 					.expectMount(
 						ElanorNoticeMount({

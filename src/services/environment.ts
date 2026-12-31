@@ -6,12 +6,15 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Schema from "effect/Schema";
+import * as UiAtom from "effect/ui/UiAtom";
 import { getState, makeState, modifyState, setState } from "../state.ts";
 
 const NARROW_VIEWPORT_QUERY = "(width < 48rem)";
 
 export interface PiViewportService {
 	readonly narrowAtom: Atom.Atom<boolean>;
+	readonly narrowShared: UiAtom.Shared<"pi.viewport/narrow", boolean>;
 	readonly isNarrow: () => boolean;
 	readonly setNarrow: (narrow: boolean) => void;
 	readonly dispose: () => void;
@@ -48,6 +51,7 @@ export const createPiViewport = (options?: PiViewportOptions): PiViewportService
 	const initialNarrow = options?.initial ?? mediaQuery?.matches ?? false;
 
 	const narrowAtom = Atom.make<boolean>(initialNarrow).pipe(Atom.keepAlive);
+	const narrowShared = UiAtom.share(narrowAtom, { name: "pi.viewport/narrow", schema: Schema.Boolean });
 	const unmount = registry.mount(narrowAtom);
 
 	const lifecycleRef = makeState<ViewportLifecycle>({ _tag: "Disposed" });
@@ -73,6 +77,7 @@ export const createPiViewport = (options?: PiViewportOptions): PiViewportService
 
 	return {
 		narrowAtom,
+		narrowShared,
 		isNarrow: () => registry.get(narrowAtom),
 		setNarrow: publish,
 		dispose: () => {
@@ -95,6 +100,7 @@ export const PiViewportLayer = (service: PiViewportService): Layer.Layer<PiViewp
 
 export interface PiPaneVisibilityService {
 	readonly shownAtom: Atom.Atom<boolean>;
+	readonly shownShared: UiAtom.Shared<"pi.pane/shown", boolean>;
 	readonly isShown: () => boolean;
 	readonly setShown: (shown: boolean) => void;
 	readonly dispose: () => void;
@@ -115,6 +121,7 @@ export const createPiPaneVisibility = (
 	const ownsRegistry = providedRegistry === undefined;
 	const registry = providedRegistry ?? AtomRegistry.make();
 	const shownAtom = Atom.make<boolean>(initial).pipe(Atom.keepAlive);
+	const shownShared = UiAtom.share(shownAtom, { name: "pi.pane/shown", schema: Schema.Boolean });
 	const unmount = registry.mount(shownAtom);
 
 	const lifecycleRef = makeState<PaneVisibilityLifecycle>({
@@ -125,6 +132,7 @@ export const createPiPaneVisibility = (
 
 	return {
 		shownAtom,
+		shownShared,
 		isShown: () => registry.get(shownAtom),
 		setShown: (next) => {
 			if (getState(lifecycleRef)._tag !== "Active") return;

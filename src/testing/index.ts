@@ -3,10 +3,14 @@
 // zero-mock `createDomainScene` wiring real `@alchemy.run/domain` aggregates,
 // invariants, views, and typed rejections directly behind `HtmlScene`.
 
+import type { Any as AnyAggregate } from "@alchemy.run/domain/Aggregate";
+import type { Any as AnyView } from "@alchemy.run/domain/View";
 import type { ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HtmlLocator from "effect/ui/html/testing/HtmlLocator";
 import * as HtmlScene from "effect/ui/html/testing/HtmlScene";
@@ -18,6 +22,7 @@ import { PiChord } from "../chord.ts";
 import {
 	type AnyDomainThing,
 	type DomainStoredRecord,
+	type DomainThing,
 	executeDomainCommand,
 	foldDomainEvents,
 } from "../domain/thing.ts";
@@ -77,8 +82,18 @@ export interface TestPiLayerResult {
 	readonly viewport: TestPiViewport;
 	readonly paneVisibility: TestPiPaneVisibility;
 	readonly portals: ReturnType<typeof createPortalRegistry>;
+	readonly atomRegistry: AtomRegistry.AtomRegistry;
 	readonly layer: Layer.Layer<
-		PiHost | PiChord | PiLinks | PiSlots | PiI18n | PiRoute | PiViewport | PiPaneVisibility | PortalRegistry
+		| PiHost
+		| PiChord
+		| PiLinks
+		| PiSlots
+		| PiI18n
+		| PiRoute
+		| PiViewport
+		| PiPaneVisibility
+		| PortalRegistry
+		| AtomRegistry.AtomRegistry
 	>;
 	readonly dispose: () => void;
 }
@@ -99,6 +114,7 @@ export function makeTestPiLayer(options?: TestPiLayerOptions): TestPiLayerResult
 	const viewport = makeTestPiViewport(options?.initialNarrow);
 	const paneVisibility = makeTestPiPaneVisibility(options?.initialPaneShown);
 	const portals = createPortalRegistry();
+	const atomRegistry = AtomRegistry.make();
 
 	const base = Layer.mergeAll(
 		PiHostLayer({} as never),
@@ -110,6 +126,7 @@ export function makeTestPiLayer(options?: TestPiLayerOptions): TestPiLayerResult
 		viewport.layer,
 		paneVisibility.layer,
 		PortalRegistryLayer(portals),
+		Layer.succeed(AtomRegistry.AtomRegistry, atomRegistry),
 	);
 
 	const layer = Layer.mergeAll(
@@ -127,9 +144,11 @@ export function makeTestPiLayer(options?: TestPiLayerOptions): TestPiLayerResult
 		viewport,
 		paneVisibility,
 		portals,
+		atomRegistry,
 		layer,
 		dispose: () => {
 			portals.clear();
+			atomRegistry.dispose();
 		},
 	};
 }
@@ -303,17 +322,25 @@ export function makeDomainTestHarness(
 }
 
 /** Convenience helper to build the web Layer for a `DomainThing` over `makeDomainTestHarness`. */
-export function makeDomainWebTestLayer(domainThing: AnyDomainThing, options?: DomainTestHarnessOptions) {
+export function makeDomainWebTestLayer<
+	Agg extends AnyAggregate,
+	Views extends Record<string, AnyView>,
+	TTick extends string,
+	InputSchema extends Schema.Top,
+	IdField extends string,
+>(domainThing: DomainThing<Agg, Views, TTick, InputSchema, IdField>, options?: DomainTestHarnessOptions) {
 	const harness = makeDomainTestHarness(domainThing, options);
 	const webClient = domainThingWeb(domainThing);
 	const portals = createPortalRegistry();
+	const atomRegistry = AtomRegistry.make();
 	const layer = Layer.mergeAll(
 		harness.layer,
 		webClient.layer.pipe(Layer.provide(harness.layer)),
 		PortalRegistryLayer(portals),
+		Layer.succeed(AtomRegistry.AtomRegistry, atomRegistry),
 		Query.layer({ idleTimeToLive: "30 seconds" }),
 	);
-	return { harness, webClient, portals, layer };
+	return { harness, webClient, portals, atomRegistry, layer };
 }
 
 /** Helper to avoid unused warning in consumers importing `modifyState`. */

@@ -36,6 +36,7 @@ export {
 	isChordInvalidParamsError,
 	isChordRefusedError,
 	isChordUnavailableError,
+	renderChordError,
 } from "../errors.ts";
 export { UiPrimitives, UiPrimitives as Ui } from "../kit/primitives.ts";
 export {
@@ -94,6 +95,7 @@ export {
 } from "../services/logging.ts";
 export { createPiRoute, GoRoute, PiRoute, PiRouteLayer, ReplaceRoute } from "../services/route.ts";
 export { createPiSlots, PiSlots, PiSlotsLayer, type PiSlotsService, pageSlotAtom } from "../services/slots.ts";
+export { type DefineChordSubscriptionOptions, defineChordSubscription } from "../subscription.ts";
 export {
 	type DomainCommandFailure,
 	type DomainCommandRejected,

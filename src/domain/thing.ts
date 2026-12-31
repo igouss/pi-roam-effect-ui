@@ -64,6 +64,7 @@ export interface DomainCommandSpec<Cmd extends AnyCommand = AnyCommand, TTick ex
 	readonly replySchema: Schema.Top;
 	readonly rejectionSchemas: ReadonlyArray<Schema.Top>;
 	readonly rejectionTags: ReadonlySet<string>;
+	readonly declaredEventTags: ReadonlySet<string>;
 	readonly outcomeSchema: Schema.Top;
 	readonly wireArgsSchema: PiSchema;
 	readonly wireOutcomeSchema: PiSchema;
@@ -96,10 +97,11 @@ export interface DomainThingConfig<
 	Views extends Record<string, AnyView>,
 	TTick extends string,
 	InputSchema extends Schema.Top,
+	IdField extends string = string,
 > {
 	readonly name: string;
 	readonly aggregate: Agg;
-	readonly idField: string;
+	readonly idField: IdField;
 	readonly views: Views;
 	readonly ticks: Record<TTick, DomainTickSpec>;
 	readonly readTick?: TTick | undefined;
@@ -122,6 +124,7 @@ export interface DomainThing<
 	Views extends Record<string, AnyView> = Record<string, AnyView>,
 	TTick extends string = string,
 	InputSchema extends Schema.Top = Schema.Top,
+	IdField extends string = string,
 > {
 	readonly name: string;
 	// biome-ignore lint/suspicious/noExplicitAny: accepts any Pi Roam plugin instance regardless of name literal
@@ -130,7 +133,7 @@ export interface DomainThing<
 	readonly kind: any;
 	readonly contract: Contract;
 	readonly aggregate: Agg;
-	readonly idField: string;
+	readonly idField: IdField;
 	readonly inputSchema: InputSchema;
 	readonly initialEvents?: ((id: string, input: InputSchema["Type"]) => ReadonlyArray<unknown>) | undefined;
 	readonly views: Readonly<Record<keyof Views & string, DomainViewSpec<Views[keyof Views & string], TTick>>>;
@@ -150,7 +153,7 @@ export interface DomainThing<
 
 /** Loose structural alias accepting any compiled `DomainThing` regardless of concrete aggregate/view/input generics. */
 // biome-ignore lint/suspicious/noExplicitAny: variance boundary for generic server/worker/test helpers
-export type AnyDomainThing = DomainThing<any, any, any, any>;
+export type AnyDomainThing = DomainThing<any, any, any, any, any>;
 
 function readCommandFields(cmd: AnyCommand): Record<string, Schema.Top> {
 	const raw = (cmd as unknown as { readonly fields?: Record<string, Schema.Top> }).fields;
@@ -192,11 +195,12 @@ export function defineDomainThing<
 	Views extends Record<string, AnyView>,
 	TTick extends string,
 	InputSchema extends Schema.Top = Schema.Struct<Record<never, never>>,
+	const IdField extends string = string,
 >(
 	// biome-ignore lint/suspicious/noExplicitAny: accepts any Pi Roam plugin instance regardless of name literal
 	plugin: Plugin<any>,
-	config: DomainThingConfig<Agg, Views, TTick, InputSchema>,
-): DomainThing<Agg, Views, TTick, InputSchema> {
+	config: DomainThingConfig<Agg, Views, TTick, InputSchema, IdField>,
+): DomainThing<Agg, Views, TTick, InputSchema, IdField> {
 	const tickNames = Object.keys(config.ticks) as Array<TTick>;
 	if (tickNames.length === 0) {
 		throw new Error(`defineDomainThing("${config.name}"): at least one tick is required.`);
@@ -270,6 +274,7 @@ export function defineDomainThing<
 					"",
 			),
 		);
+		const declaredEventTags = new Set(Cmd.events.map((ev) => ev.tag));
 		const outcomeSchema = buildOutcomeSchema(replySchema, rejectionSchemas);
 		const methodName = camelCaseTag(Cmd.tag);
 		const tick = (config.commandTicks?.[Cmd.tag] ?? defaultWriteTick) as TTick;
@@ -287,6 +292,7 @@ export function defineDomainThing<
 			replySchema,
 			rejectionSchemas,
 			rejectionTags,
+			declaredEventTags,
 			outcomeSchema,
 			wireArgsSchema,
 			wireOutcomeSchema,

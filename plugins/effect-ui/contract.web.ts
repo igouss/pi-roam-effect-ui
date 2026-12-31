@@ -25,7 +25,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import type { HydratedHoldPin, HydratedHoldSource } from "../../src/chord.ts";
+import { type HydratedHoldPin, type HydratedHoldSource, paramsKey } from "../../src/chord.ts";
 import type {
 	AnyMountableEffectComponent,
 	EffectUiPlatformApi,
@@ -171,7 +171,7 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 	const mountKey = input.islandKey !== undefined ? `${reactId}:${input.islandKey}` : reactId;
 	const explicitTier = input.tier;
 	const hydrateContract = input.hydrate?.contract;
-	const hydrateParamsKey = input.hydrate !== undefined ? JSON.stringify(input.hydrate.params) : "";
+	const hydrateParamsKey = input.hydrate !== undefined ? paramsKey(input.hydrate.params) : "";
 
 	// Synchronously pin/update `PiChord` hydration before Effect UI mount executes queries.
 	useEffect(() => {
@@ -209,15 +209,6 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 		if (platform === undefined || container === null) return;
 
 		const tier = explicitTier ?? acquirePageHostTier(host as unknown as Host<Principal>, platform);
-		// Ensure hydration pin exists BEFORE `mountIsland` starts queries on first render.
-		const preHydrate = latestRef.current.hydrate;
-		if (preHydrate !== undefined && hydratePinRef.current === null) {
-			hydratePinRef.current = tier.chord.pinHydrated(
-				preHydrate.contract,
-				preHydrate.params as ParamsOf<Contract>,
-				preHydrate.held,
-			);
-		}
 
 		const handle = platform.mountIsland({
 			tier,

@@ -54,12 +54,6 @@ const InspectorHostRegistry = effectUiDevtoolsPlugin.registry<InspectorHost | un
 	{ version: 1 },
 );
 
-const InspectorHostObject = effectUiDevtoolsPlugin.local("host", {
-	version: 1,
-	params: {},
-	members: {},
-});
-
 function createInspectorHost(): InspectorHost {
 	const backendsRef = makeState<ReadonlyMap<ThingId, InspectorBackend>>(new Map());
 	return {
@@ -124,34 +118,33 @@ function pickInspectorHost(
 	return first?.value;
 }
 
-function serveInspectorHost(host: FacetHost<PiRoamPrincipal>): void {
+function serveInspectorHost(host: FacetHost<PiRoamPrincipal>): () => InspectorHost | undefined {
+	let currentHost: InspectorHost | undefined;
 	host.serve(InspectorHostRegistry, { compose: pickInspectorHost });
-	host.serve(InspectorHostObject, (_params, self) => {
+	contribute(host, effectUiDevtoolsPlugin.id("host"), (self) => {
 		const inspectorHost = createInspectorHost();
-		self.contribute(InspectorHostRegistry, inspectorHost);
-		self.onLive(async (ctx) => {
-			ctx.abortSignal?.addEventListener("abort", () => inspectorHost.stop(), { once: true });
-			await untilAborted(ctx);
-		});
+		currentHost = inspectorHost;
 		self.open(
 			async () => inspectorHost,
-			(opened) => opened.stop(),
+			(opened) => {
+				if (currentHost === opened) {
+					currentHost = undefined;
+				}
+				opened.stop();
+			},
 		);
-		return {};
+		self.contribute(InspectorHostRegistry, inspectorHost);
 	});
-	contribute(host, effectUiDevtoolsPlugin.id("host-held"), (self) => {
-		void self.get(InspectorHostObject, {});
-	});
+	return () => currentHost;
 }
 
 export default defineFacet((host) => {
-	serveInspectorHost(host);
+	const getInspectorHost = serveInspectorHost(host);
 
 	thingServer(host, EffectUiInspector, {
 		values: [InspectorConfigValue],
 		deleted: async (thing, _ctx) => {
-			// Best-effort cleanup happens when host closes or retires backends.
-			void thing;
+			getInspectorHost()?.retire(thing);
 		},
 		implement: ({ self, thing }) => {
 			const hostRef = self.registry(InspectorHostRegistry);

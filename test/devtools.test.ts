@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import type * as BrowserHost from "effect/ui/html/BrowserHost";
+import { createBrowserDevToolsSink } from "../plugins/effect-ui-devtools/browser-sink.ts";
 import { createInspectorBackend } from "../plugins/effect-ui-devtools/server.ts";
 import { DEVTOOLS_TOOL_VERBS } from "../plugins/effect-ui-devtools/worker.ts";
 import { createDebugSinkHub } from "../src/services/logging.ts";
@@ -184,5 +187,111 @@ describe("InspectorBackend & worker tool conventions", () => {
 		assert.equal(b.snapshot().config.dispatchAllowed, false);
 		a.dispose();
 		b.dispose();
+	});
+
+	it("browserSink streams encoded Wire frames, redacts secrets, and drives pause/resume/dispatch", async () => {
+		const backend = createInspectorBackend({ controlTimeoutMs: 500 });
+		backend.configure({ recordingEnabled: true, streamingEnabled: true, dispatchAllowed: true });
+
+		const browser = createBrowserDevToolsSink({ app: "test-app" });
+		browser.setConnection({
+			config: backend.snapshot().config,
+			streamCap: {
+				ingestWireBatch: async (input) => backend.ingestWireBatch(input),
+				replyControlResult: async (input) => backend.replyControlResult(input),
+				reportSessionMeta: async (input) => backend.reportSessionMeta(input),
+			},
+		});
+
+		const pausedStates: Array<unknown> = [];
+		let resumedCount = 0;
+		const dispatched: Array<unknown> = [];
+		const MsgSchema = Schema.Struct({ _tag: Schema.Literal("Ping"), count: Schema.Number });
+		const ModelSchema = Schema.Struct({ secret: Schema.Redacted(Schema.String), count: Schema.Number });
+		const fakeComponent = {
+			definition: { name: "TestComp" },
+			props: Schema.Struct({}),
+			model: ModelSchema,
+			message: MsgSchema,
+			events: Schema.Never,
+		};
+
+		const fakeRoot: BrowserHost.Controllable = {
+			session: "real-sess-1",
+			path: "/TestComp",
+			pause: (stateFn) =>
+				Effect.sync(() => {
+					pausedStates.push(stateFn("/TestComp"));
+					return { fellBack: [], fallbacks: [], skipped: [], topLayer: false };
+				}),
+			resume: Effect.sync(() => {
+				resumedCount += 1;
+			}),
+			instance: (id) =>
+				id === 1
+					? {
+							instance: 1,
+							path: "/TestComp",
+							component: "TestComp",
+							message: MsgSchema,
+							dispatch: (msg) =>
+								Effect.sync(() => {
+									dispatched.push(msg);
+									return { _tag: "Updated" as const, seq: 2 };
+								}),
+						}
+					: undefined,
+		};
+
+		const unregister = browser.sink.controllables!.register(fakeRoot);
+		browser.sink.messageLog!.record({
+			_tag: "Mounted",
+			session: "real-sess-1",
+			seq: 1,
+			at: 1000,
+			instance: 1,
+			path: "/TestComp",
+			component: fakeComponent as never,
+			props: {},
+			model: { secret: Redacted.make("top-secret"), count: 1 },
+			commands: [],
+			events: [],
+			adopted: false,
+		} as never);
+		await browser.flush();
+		await new Promise((r) => setTimeout(r, 10));
+
+		const stopSub = backend.subscribeControlRequests((req) => {
+			void browser.handleControl(req);
+		});
+
+		const showOut = await backend.requestControl({ session: "real-sess-1", kind: "show-entry", seq: 1 });
+		assert.deepEqual(showOut, { fellBack: [], fallbacks: [], skipped: [] });
+		assert.equal(pausedStates.length, 1);
+
+		await backend.requestControl({ session: "real-sess-1", kind: "resume" });
+		assert.equal(resumedCount, 1);
+
+		const dispOut = await backend.requestControl({
+			session: "real-sess-1",
+			kind: "dispatch",
+			instance: 1,
+			messages: [{ _tag: "Ping", count: 7 }],
+		});
+		assert.deepEqual(dispatched, [{ _tag: "Ping", count: 7 }]);
+		assert.equal(
+			(dispOut as unknown as { readonly outcomes: ReadonlyArray<{ readonly _tag: string }> }).outcomes[0]?._tag,
+			"Updated",
+		);
+
+		const streamedEntry = backend.getEntry({ session: "real-sess-1", seq: 1 }) as {
+			readonly model: { readonly secret: unknown; readonly count: number };
+		};
+		assert.deepEqual(streamedEntry.model, { secret: { "~redacted": true }, count: 1 });
+
+		stopSub();
+		unregister();
+		browser.dispose();
+		backend.dispose();
 	});
 });

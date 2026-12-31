@@ -4,78 +4,73 @@ Concrete, empirically verified technical mechanics behind integrating `effect@4.
 
 ## 1. Chord Bundler Rules & Subpath Discipline
 
-Chord compiles plugin facets with esbuild using:
+Chord compiles plugin facets with esbuild (`bundle: true`, `format: "cjs"`, `target: "es2022"`, `minify: true`, `empty-import-meta: "error"`, `dynamic-import: false`). `FACET_EXTENSIONS` includes `.ts`, so pure `web.ts` facets compile natively with zero `.tsx` files.
 
-- `bundle: true`, `format: "cjs"`, `target: "es2022"`, `minify: true`
-- `define: { __dirname: "__chord_plugin_dirname", __filename: "__chord_plugin_filename" }`
-- `logOverride: { "empty-import-meta": "error" }`
-- `supported: { "dynamic-import": false }`
-- `FACET_EXTENSIONS = [".ts", ".tsx", ".js", ".mjs"]` (in `chord/dist/node/plugins/discover.js`) — pure `web.ts` facets are discovered and compiled natively with zero `.tsx` files.
-
-### Restricted Barrel Imports (Why Subpaths Are Required)
+### Restricted Barrel Imports
 
 | Import | Chord `buildFacet` | Reason |
 | :--- | :--- | :--- |
 | `"effect"` | **FAIL** | Pulls `effect/dist/ConfigProvider.js` (`import.meta?.env`) -> `empty-import-meta` error. |
 | `"effect/ConfigProvider"` | **FAIL** | Direct `import.meta?.env` usage. |
 | `"@alchemy.run/domain"` / `"@alchemy.run/domain/Model"` | **FAIL** | Pulls `alchemy/Util/sha256` -> `alchemy/Output` -> `effect/ConfigProvider`. |
-| `"effect/Effect"`, `"effect/Layer"`, `"effect/Schema"`, `"effect/ui"`, `"effect/ui/html"`, `"effect/ui/kit/*"` | **PASS** | Zero `import.meta`, zero `__dirname`/`__filename`, zero dynamic `import()`. |
-| `"igouss-effect-ui/domain"` (15 direct `@alchemy.run/domain/*` subpaths) | **PASS** | Re-exports `Aggregate`, `Command`, `Decision`, `Event`, `InMemory`, `Platform`, `Policy`, `Projection`, `Query`, `Rejection`, `RequestContext`, `Saga`, `Stream`, `View` with zero `ConfigProvider` edge. |
+| `"effect/*"`, `"effect/ui"`, `"effect/ui/html"`, `"effect/ui/kit/*"` | **PASS** | Zero `import.meta`, zero `__dirname`/`__filename`, zero dynamic `import()`. |
+| `"igouss-effect-ui/domain"` (15 direct `@alchemy.run/domain/*` subpaths) | **PASS** | Zero `ConfigProvider` edge. |
 
-`biome.json` enforces these restrictions via `noRestrictedImports` (with overrides permitting root `@alchemy.run/domain` only in standalone `domain/**/*.ts` and `test/**/*.ts` story tests), and `test/bundler.test.ts` runs real `discoverPlugins` + `buildFacet` on every plugin.
+`biome.json` enforces these restrictions via `noRestrictedImports`, and `test/bundler.test.ts` runs real `discoverPlugins` + `buildFacet` on every plugin.
 
-## 2. Cross-Bundle Effect 4.2 Service Identity
+## 2. Server Concurrency: Native `Documents.line` & OCC
 
-Because Chord bundles dependencies per plugin (externalizing only `KINDS.web.hostPackages`), consumer plugins import `effect/*` and `effect/ui/*` directly at top level without any `defineEffectFeature((eui) => ...)` closure. Effect 4.2 and Effect UI key `Context.Service`s by deterministic string keys and `Symbol.for(...)` markers (`Query.Cache`, `MessageLog`, `Renderer`, `PiChord`, `PortalRegistry`, `PiHost`, `PiI18n`, `PiSlots`, `PiLinks`, `PiRoute`, `PiViewport`, `PiPaneVisibility`), so a consumer plugin's bundled Effect services resolve seamlessly against `igouss.effect-ui`'s shared `LiveHostTier`.
+In Pi Roam's `thing-value.js`, every `plugin.thingValue(...)` creates a singleton host-lifetime local object backed by Chord's `Documents.tx`, which acquires `Documents.line` (a FIFO transaction queue with seal-fence and abort rollback). `valueHandle.update(fn, ctx)` passes the authoritative `stored.value` into `fn`.
 
-## 3. Schema Compilation (`toPiSchema` & `fromPiSchema`)
+- **Sync fast path:** `serveDomainThing` runs `tryExecuteDomainCommandSync` directly inside `valueHandle.update((rawCurrent) => ..., ctx)`. Throws roll back `self.tx` atomically. Zero semaphores and zero extra local objects are created.
+- **Async OCC path:** When `decide` or any `transition` returns an `Effect`, it runs outside `self.tx` (with deterministic `Clock` bound to `nowUtc` and `CurrentThingCall`), then commits via a bounded CAS loop (`latest.version === baseRecord.version` inside `valueHandle.update`).
+- **Optional `ManagedRuntime`:** When `options.layer` is provided, a single `contribute(host, ...)` local object hosts the runtime in `self.open(open, close)` and disposes it cleanly on unload/reload. When omitted, zero extra local objects are registered.
+- **Domain kernel fidelity:** `execute.ts` checks `Cmd.events` declared tags, calls `ViewClass.evolve(state, { name, event, source, envelope, key })` (3-arg `HandlerContext`), enforces both `Aggregate.definition.invariants` and `Aggregate.definition.transitions`, and binds `Clock.Clock` to `nowUtc`.
 
-### `toPiSchema` (`effect/Schema` -> Chord JSON Schema)
+## 3. Cross-Bundle Effect 4.2 Service Identity & Unified `AtomRegistry`
 
-Chord's `dist/contracts/snapshot.js` enforces a strict JSON Schema vocabulary and rejects open objects in method arguments (`argument objects must be closed (additionalProperties: false)`). `toPiSchema` (`src/schema.ts`) calls `Schema.toJsonSchemaDocument(schema)` and normalizes recursively:
+Effect 4.2 and Effect UI key `Context.Service`s by string keys and `Symbol.for(...)` markers (`Query.Cache`, `MessageLog`, `Renderer`, `AtomRegistry`, `PiChord`, `PortalRegistry`, `PiHost`, `PiI18n`, `PiSlots`, `PiLinks`, `PiRoute`, `PiViewport`, `PiPaneVisibility`), so separate Chord plugin bundles resolve cleanly against `igouss.effect-ui`'s shared `LiveHostTier`.
+
+- `HostTierServices` includes `AtomRegistry.AtomRegistry` (`tier.atomRegistry`), shared by `PiI18n`, `PiSlots`, `PiViewport`, `PiPaneVisibility`, `PiRoute`, and consumer `UiAtom.share` keys.
+- `PiI18n.languageShared`, `PiViewport.narrowShared`, `PiPaneVisibility.shownShared`, and `PiRoute.shared` expose literal-named `UiAtom.Shared` keys usable directly in `Html.component({ reads })`.
+
+## 4. Schema Compilation (`toPiSchema` & `fromPiSchema`)
+
+`toPiSchema` (`src/schema.ts`) calls `Schema.toJsonSchemaDocument(schema)` and normalizes recursively for Chord's strict contract vocabulary (`dist/contracts/snapshot.js`):
 
 1. Strips `$schema`.
 2. Maps `oneOf` -> `anyOf`.
-3. Converts open record objects (`Schema.Record(Schema.String, V)`, including `Schema.Record(Schema.String, Schema.Unknown)` where Effect 4 emits `{ type: "object" }`) into `patternProperties: { "^.*$": ... }` so Chord recognizes them as records.
-4. Closes struct objects (`properties` present) by setting `additionalProperties: false` when omitted or `true` (Effect 4 emits `additionalProperties: true` for `Schema.Struct(...)`).
+3. Converts open records (`Schema.Record(Schema.String, V)`) into `patternProperties: { "^.*$": ... }`.
+4. Closes struct objects (`additionalProperties: false`) when omitted or `true`.
 5. Merges `doc.definitions` into `$defs`.
 
-Note: Chord's `schemaFingerprint(schema, name)` requires both arguments; `method(argsSchema, resultSchema)` takes two positional arguments in `@earendil-works/pi-roam/v1`.
+`fromPiSchema` / `piSchemaStruct` wrap pre-existing `@earendil-works/pi-schema` contracts as `Schema.declare` codecs with `DecodingServices = never` and `EncodingServices = never`.
 
-### `fromPiSchema` / `piSchemaStruct` (`pi-schema` -> `effect/Schema`)
+## 5. `PiChord` (Watch, Call, Events) & 1-Wave Hydration
 
-When consuming pre-existing `@earendil-works/pi-schema` contracts (like Pi Roam's standard things-layer contracts `Workspace`, `ThingsList`, `ManagedThingsList`, `SelectionList`, `Locate`, `TargetNames`, `Me`, `PublicBase` in `StandardQueriesLayer`), `fromPiSchema` builds a `Schema.declare<Static<S>>` with `DecodingServices = never` and `EncodingServices = never` (satisfying `Query.Service.NoServices`), using `checkValue` as guard and `equal` for structural equivalence.
+`PiChord` (`src/chord.ts` + `src/chord/{types,follow-probe,hold-table,watch-stream}.ts`) mirrors Pi Roam's `HeldStore` semantics with explicit immutable `Ref` state:
 
-## 4. `PiChord` Reference Multiplexing & 1-Wave Hydration
+- **Watch (`state` -> `Query.StreamService`):** `WeakMap<Contract, Map<paramsKey, HoldEntry>>`, `HELD_LINGER_MS = 30_000`, `HELD_LINGER_CAP = 256`, `followMembers` probing, and $O(k)$ identity deduplication (`lastGranted === ref.granted && values.every(Object.is)`).
+- **Call (`methods` -> `Command.Service`):** `keep` semantics protecting in-flight RPCs across reload drains, plus `ctx.abortSignal` bridged to fiber interruption.
+- **Events (`EventMember` -> `Subscription`):** `PiChord.events` wraps `EventMember.on` (both hydrated and leased), paired with `defineChordSubscription` (`src/subscription.ts`).
+- **Partial-read-safe hydration (`pinHydrated`):** `HydratedPinTable.watch` intercepts only when `read.every((m) => Object.hasOwn(pin.source.data, m))`; requests for unhydrated members transparently fall through to `watchChordHold`. `<EffectIsland />` keys pins with canonical `paramsKey(...)`.
+- **Hot-reload drain:** `EffectUiHostLifecycle` observes the `Translations` registry and calls `tier.markReload()` whenever a web plugin rollout updates the page.
 
-Chord's transport already deduplicates WebSocket wire holds across plugins (*"References share one wire hold"*). `PiChord` (`src/chord.ts` + `src/chord/{types,follow-probe,hold-table,watch-stream}.ts`) mirrors Pi Roam's internal `HeldStore` semantics using explicit immutable `Ref` / `StateRef` state:
+## 6. Localized Chord Errors (`src/errors.ts`)
 
-- **Per-contract identity cache**: `WeakMap<Contract, Map<paramsKey, HoldEntry>>` — avoids cross-generation pinning or fingerprint mismatches while sharing wire holds.
-- **Linger & reload**: `HELD_LINGER_MS = 30_000`, `HELD_LINGER_CAP = 256`; `markReload()` increments the reload generation and drains lingering entries without dropping active `keep` RPC calls.
-- **Follow probing**: probes `followMembers` per contract and caches known non-followable members so reads never fail on non-followable state members.
-- **1-wave hydration (`pinHydrated`)**: `registerThingPage` passes Pi Roam's `props.held` into `<EffectIsland hydrate={...} />`, which pins `(contract, params)` under a token-guarded `HydratedPinRecord` before mounting the island. `watch` emits immediately and follows live updates; `call` dispatches directly against the pinned capability map (`can[tick]` / `plain`) with **zero extra `host.hold(...)` calls**.
-- **Reconnect & error mapping**: `RefState` transitions map cleanly to `Query.reconnecting` (preserving last snapshot with `waiting: true`), `Query.clearSuccess`, `ChordUnavailableError`, `ChordFailedError`, `ChordRefusedError`, and `ChordInvalidParamsError`.
+`formatChordErrorMessage` preserves human-readable `error.message` strings (falling back to `details.message.key` only when `.message` is empty). `ChordUnavailableError`, `ChordFailedError`, `ChordRefusedError`, and `ChordInvalidParamsError` carry optional `i18n: LocalizedMessageDataSchema`. `renderChordError(error, i18n)` renders translated catalog text when available and otherwise falls back to `formatChordErrorMessage(error)`.
 
-## 5. DOM, CSSOM, CSP, Keyboard, Selection & Theme Parity
+## 7. DOM, CSSOM, CSP, Keyboard, Selection & Extension Points
 
-- **Embedded island mount (`BrowserHost.mountEffect`)**: always passes `head: false` (Pi Roam's `pi.chrome` stays sole owner of `document.title` and `<head>`) and a distinct `key` derived from React `useId()` (preventing accessibility ID collisions across repeated mounts).
-- **Container-scoped delegation**: Effect UI attaches delegated capture event listeners to the island container element, not `document`.
-- **Strict CSP (`style-src 'self'`, `connect-src 'self'`)**:
-  - `effect/ui/html` writes inline positioning styles via CSSOM (`element.style`), not `<style>` elements or `style="..."` attributes.
-  - All plugin styles live in static CSS (`src/kit/theme.css` and `src/kit/theme-overlays.css`).
-  - `@effect/ui-devtools`'s stock `panel: true` `srcdoc` iframe and loopback port `127.0.0.1:4774` are blocked by Pi Roam's CSP; `igouss.effect-ui-devtools` uses `panel: false` + authenticated `/chord` + Chord `events.controlRequested`.
-- **Native top-layer overlays**: `effect/ui/kit` `<dialog>.showModal()` and `showPopover()` render in the browser top layer, escaping Pi Roam's `overflow: hidden` panes cleanly.
-- **Elanor design tokens**: `theme.css` consumes Pi Roam's 491 `--semantic-*` CSS custom properties, honoring both `prefers-color-scheme` and manual `[data-color-scheme="dark" | "light"]` overrides with zero JS theme wiring or remounts.
-- **Text selection & keyboard**: `[data-selectable] { -webkit-user-select: text; user-select: text; }` integrates with Pi Roam's `reset.css` and Cmd+A (`pane-commands.tsx`); handled keys use `{ preventDefault: true }` so Pi Roam's bubbling `window` `key-dispatch.ts` does not double-handle them.
-
-## 6. Host Package Guard & Extension Points
-
-Pi Roam's `hostDependencyIn` check forbids placing `@earendil-works/pi-roam`, `react`, `react-dom`, `@earendil-works/elanor-react`, `marked`, or `@base-ui/react` in runtime `dependencies` or `optionalDependencies` (`test/bundler.test.ts` asserts this). Keep `@alchemy.run/domain` as an optional `peerDependency` + pinned `devDependency` so the Nix derivation stays pure-JS with `allowedReferences = [ ]` (no `z3-solver` or native addons shipped).
+- `BrowserHost.mountEffect` always uses `head: false` and a React `useId()`-derived `key`.
+- All styles live in static CSS (`src/kit/theme.css` + `src/kit/theme-overlays.css`) using Pi Roam's 491 `--semantic-*` tokens (`prefers-color-scheme` + `[data-color-scheme]`).
+- Overlays use native `<dialog>.showModal()` / `showPopover()`; `[data-selectable]` integrates with Cmd+A; handled keys pass `{ preventDefault: true }`.
+- `igouss.effect-ui-devtools` uses `panel: false` + authenticated `/chord` + Chord `events.controlRequested` (zero `srcdoc` iframes, zero loopback ports).
 
 | Pi Roam Extension Point | Pure-`.ts` Registration Helper (`igouss-effect-ui/web`) |
 | :--- | :--- |
-| `thingPage` (`views`, `settings`, `status`, `make`) | `registerThingPage(self, target, { title, icon, layer?, views, settings, status, make })` |
-| `workspaceView` | `registerWorkspaceView(self, { id, title, icon, read?, component, extraLayer? })` |
-| `appView` | `registerAppView(self, { id, title, icon, component, extraLayer? })` |
-| Custom React component slots (`ToolCards`, `EntryRenderers`, `GitHubPrActions`, etc.) | `effectComponentView(component, { mapProps?, islandKey?, route?, extraLayer?, onEmit? })` |
+| `thingPage` (`views`, `settings`, `status`, `make`, `face?`, `configuration?`, `hiddenLine?`) | `registerThingPage(self, target, config)` |
+| `workspaceView` (`read?`, `area?`, `kinds?`, `nests?`, `keepMounted?`) | `registerWorkspaceView(self, config)` (auto-hydrates `props.held`!) |
+| `appView` | `registerAppView(self, config)` |
+| Custom React component slots (`ToolCards`, `EntryRenderers`, etc.) | `effectComponentView(component, options)` |
 | Direct React boundary | `<EffectIsland component={...} props={...} hydrate={...} extraLayer={...} />` |

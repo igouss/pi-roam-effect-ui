@@ -1,6 +1,6 @@
 // Pure `.ts` web facet for `igouss.smoke-consumer`.
 // ZERO React imports, ZERO `.tsx`, ZERO `defineEffectFeature` closure,
-// ZERO duplicate schemas, ZERO string slot IDs!
+// ZERO duplicate schemas, ZERO string slot IDs, ZERO `as { ... }` casts!
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
@@ -17,22 +17,25 @@ import {
 	Ui,
 } from "../../src/web/index.ts";
 import { messages, SmokeDoc, SmokeDocView } from "./contract.ts";
+import type { NotesTooLong, TitleEmpty } from "./domain.ts";
 
-/** Typed client derived automatically from `SmokeDoc` (Views -> Queries, Commands -> Commands). */
-export const smokeWeb = domainThingWeb(SmokeDoc);
+/** Fully typed client derived automatically from `SmokeDoc`, with optimistic toggle patching. */
+export const smokeWeb = domainThingWeb(SmokeDoc, {
+	optimistic: {
+		ToggleSmokeDoc: {
+			doc: (doc, { enabled }) => ({ ...doc, enabled }),
+		},
+	},
+});
 
-const formatDomainError = (error: DomainCommandFailure): string => {
+const formatDomainError = (error: DomainCommandFailure<TitleEmpty | NotesTooLong>): string => {
 	if (error._tag === "DomainRejected") {
-		const rej = error.rejection as {
-			readonly _tag: string;
-			readonly maxLength?: number;
-			readonly actualLength?: number;
-		};
+		const rej = error.rejection;
 		if (rej._tag === "TitleEmpty") return "Title cannot be empty.";
 		if (rej._tag === "NotesTooLong") {
-			return `Notes too long (${rej.actualLength ?? 0} / ${rej.maxLength ?? 500} characters).`;
+			return `Notes too long (${rej.actualLength} / ${rej.maxLength} characters).`;
 		}
-		return rej._tag;
+		return rej;
 	}
 	return error.message;
 };
@@ -97,10 +100,7 @@ export const SmokeDocSettings = Html.component({
 	update: ($, message) =>
 		SettingsMessage.match(message, {
 			TitleChanged: ({ title }) => {
-				const live =
-					$.queries.doc._tag === "Success"
-						? ($.queries.doc.value as { readonly data: { readonly title: string; readonly notes: string } }).data
-						: { title: "", notes: "" };
+				const live = $.queries.doc._tag === "Success" ? $.queries.doc.value.data : { title: "", notes: "" };
 				const base = $.model.draft._tag === "Editing" ? $.model.draft : live;
 				return $.evolve({
 					draft: { _tag: "Editing" as const, title, notes: base.notes },
@@ -108,10 +108,7 @@ export const SmokeDocSettings = Html.component({
 				});
 			},
 			NotesChanged: ({ notes }) => {
-				const live =
-					$.queries.doc._tag === "Success"
-						? ($.queries.doc.value as { readonly data: { readonly title: string; readonly notes: string } }).data
-						: { title: "", notes: "" };
+				const live = $.queries.doc._tag === "Success" ? $.queries.doc.value.data : { title: "", notes: "" };
 				const base = $.model.draft._tag === "Editing" ? $.model.draft : live;
 				return $.evolve({
 					draft: { _tag: "Editing" as const, title: base.title, notes },
@@ -131,7 +128,7 @@ export const SmokeDocSettings = Html.component({
 					}).pipe(
 						Command.match({
 							onSuccess: () => SettingsMessage.SaveSucceeded(),
-							onFailure: (error: DomainCommandFailure) =>
+							onFailure: (error) =>
 								SettingsMessage.SaveFailed({
 									kind:
 										error._tag === "DomainRejected"
@@ -159,12 +156,8 @@ export const SmokeDocSettings = Html.component({
 		matchQueryResult(h.queries.doc, {
 			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "smoke-settings", label: "Loading document..." })),
 			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Document not available." })),
-			failed: (error) => h.div(Ui.UiErrorLine(h, { message: (error as { readonly message: string }).message })),
-			ready: (rawSnap) => {
-				const snap = rawSnap as {
-					readonly data: { readonly title: string; readonly enabled: boolean; readonly notes: string };
-					readonly can: Readonly<Record<string, boolean>>;
-				};
+			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+			ready: (snap) => {
 				const effective = model.draft._tag === "Editing" ? model.draft : snap.data;
 				const isDirty = model.draft._tag === "Editing";
 				const isSaving = model.save._tag === "Saving";
@@ -269,11 +262,8 @@ export const SmokeDocStatus = Html.component({
 			loading: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Loading"] })),
 			unavailable: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Unavailable"] })),
 			failed: () => h.div(Ui.UiBadge(h, { tone: "negative", children: ["Error"] })),
-			ready: (rawSnap) => {
-				const snap = rawSnap as {
-					readonly data: { readonly title: string; readonly enabled: boolean; readonly notes: string };
-				};
-				return h.div(
+			ready: (snap) =>
+				h.div(
 					Ui.UiRow(h, {
 						gap: "xs",
 						align: "center",
@@ -285,8 +275,7 @@ export const SmokeDocStatus = Html.component({
 							h.span.attr("data-selectable", "").children(snap.data.title),
 						],
 					}),
-				);
-			},
+				),
 		}),
 });
 
@@ -335,8 +324,7 @@ export const SmokeDocScreen = Html.component({
 					}).pipe(
 						Command.match({
 							onSuccess: () => ScreenMessage.ToggleSucceeded(),
-							onFailure: (error: DomainCommandFailure) =>
-								ScreenMessage.ToggleFailed({ message: formatDomainError(error) }),
+							onFailure: (error) => ScreenMessage.ToggleFailed({ message: error.message }),
 						}),
 					),
 				),
@@ -348,12 +336,8 @@ export const SmokeDocScreen = Html.component({
 		matchQueryResult(h.queries.doc, {
 			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "smoke-doc", label: "Loading smoke doc..." })),
 			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Document not available." })),
-			failed: (error) => h.div(Ui.UiErrorLine(h, { message: (error as { readonly message: string }).message })),
-			ready: (rawSnap) => {
-				const snap = rawSnap as {
-					readonly data: { readonly title: string; readonly enabled: boolean; readonly notes: string };
-					readonly can: Readonly<Record<string, boolean>>;
-				};
+			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+			ready: (snap) => {
 				const isSaving = model.toggleState._tag === "Saving";
 				const noteMatches =
 					model.filter.trim().length === 0 ||

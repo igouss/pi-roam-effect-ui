@@ -331,7 +331,11 @@ export function createHydratedPinTable(): HydratedPinTable {
 		) => {
 			const hydratedMapRef = hydratedPins.get(Type);
 			const hydratedKey = paramsKey(params);
-			if (hydratedMapRef === undefined || !getState(hydratedMapRef).has(hydratedKey)) return undefined;
+			if (hydratedMapRef === undefined) return undefined;
+			const existingPin = getState(hydratedMapRef).get(hydratedKey);
+			if (existingPin === undefined || !read.every((member) => Object.hasOwn(existingPin.source.data, member))) {
+				return undefined;
+			}
 			return Stream.callback<ChordReadSnapshot<TData, TTick>, ChordQueryError>((queue) =>
 				Effect.gen(function* () {
 					const emit = () => {

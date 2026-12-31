@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Host, Principal } from "@earendil-works/pi-roam/v1";
+import * as Effect from "effect/Effect";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { acquirePageHostTier } from "../plugins/effect-ui/contract.web.ts";
 import { createEffectUiPlatform, createHostTier } from "../src/platform.ts";
 import { createPortalRegistry } from "../src/portal.ts";
@@ -25,6 +27,10 @@ describe("runtime reload, zero implicit globals & dynamic portals", () => {
 		assert.notEqual(tierA.chord, tierB.chord);
 		assert.notEqual(tierA.debugHub, tierB.debugHub);
 		assert.notEqual(tierA.atomRegistry, tierB.atomRegistry);
+
+		// Verify tier.layer provides AtomRegistry so UiAtom.share works uniformly.
+		const providedRegistry = Effect.runSync(AtomRegistry.AtomRegistry.pipe(Effect.provide(tierA.layer)));
+		assert.equal(providedRegistry, tierA.atomRegistry);
 
 		tierA.dispose();
 		tierB.dispose();

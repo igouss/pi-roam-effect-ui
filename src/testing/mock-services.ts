@@ -301,10 +301,12 @@ export function makeTestPiI18n(initialLang: string | Language = "en", options?: 
 
 	const registry = AtomRegistry.make();
 	const languageAtom = Atom.make<Language | undefined>(toLanguage(initialLang)).pipe(Atom.keepAlive);
+	const languageShared = UiAtom.share(languageAtom, { name: "pi.i18n/language" });
 	const unmount = registry.mount(languageAtom);
 
 	const service: PiI18nService = {
 		languageAtom,
+		languageShared,
 		language: () => registry.get(languageAtom),
 		render: (data) => {
 			const current = registry.get(languageAtom);

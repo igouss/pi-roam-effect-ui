@@ -57,7 +57,8 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 			const cursorRef = makeState<WatchCursorState>({
 				_tag: "Open",
 				emittedLive: false,
-				lastSnapshotKey: undefined,
+				lastGranted: undefined,
+				lastValues: undefined,
 				memberWatches: new Map(),
 			});
 
@@ -122,6 +123,7 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 				}
 
 				const data: Record<string, unknown> = {};
+				const values: unknown[] = [];
 				const members = ref as unknown as Record<string, unknown>;
 				for (const name of read) {
 					const member = members[name];
@@ -141,7 +143,9 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 					}
 					if (isWatchable(member)) {
 						try {
-							data[name] = member.value;
+							const v = member.value;
+							data[name] = v;
+							values.push(v);
 						} catch (error) {
 							if (isChordError(error) && error.code === "not_ready") {
 								if (wasLive) {
@@ -158,28 +162,33 @@ export function watchChordHold<C extends Contract, TData, TTick extends string>(
 						}
 					} else {
 						data[name] = member;
+						values.push(member);
 					}
 				}
 
-				const can = buildCanMap(ref.granted, declaredTicks);
-				const snapshot: ChordReadSnapshot<TData, TTick> = {
-					data: data as TData,
-					can: can as Readonly<Record<TTick, boolean>>,
-				};
-				let key: string | undefined;
-				try {
-					key = JSON.stringify(snapshot);
-				} catch {
-					key = undefined;
-				}
-
+				const granted = ref.granted;
 				const shouldEmit = modifyState(cursorRef, (latest): readonly [boolean, WatchCursorState] => {
 					if (latest._tag !== "Open") return [false, latest];
-					if (key !== undefined && key === latest.lastSnapshotKey) return [false, latest];
-					return [true, { ...latest, emittedLive: true, lastSnapshotKey: key }];
+					if (
+						latest.emittedLive &&
+						latest.lastGranted === granted &&
+						latest.lastValues !== undefined &&
+						latest.lastValues.length === values.length &&
+						values.every((v, i) => Object.is(v, latest.lastValues?.[i]))
+					) {
+						return [false, latest];
+					}
+					return [true, { ...latest, emittedLive: true, lastGranted: granted, lastValues: values }];
 				});
 				if (shouldEmit) {
-					Queue.offerUnsafe(queue, { _tag: "snapshot", value: snapshot });
+					const can = buildCanMap(granted, declaredTicks);
+					Queue.offerUnsafe(queue, {
+						_tag: "snapshot",
+						value: {
+							data: data as TData,
+							can: can as Readonly<Record<TTick, boolean>>,
+						},
+					});
 				}
 			};
 

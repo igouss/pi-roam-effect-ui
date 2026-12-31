@@ -117,6 +117,7 @@ export interface TestPiChordControls {
 	) => void;
 	readonly stats: () => PiChordStats;
 	readonly retriesOf: <C extends Contract>(Type: C, params: ParamsOf<C>) => number;
+	readonly emitEvent: <C extends Contract>(Type: C, params: ParamsOf<C>, event: string, payload: unknown) => void;
 	readonly abortedCallsOf: <C extends Contract>(Type: C, params: ParamsOf<C>) => number;
 	readonly callCountOf: <C extends Contract>(Type: C, params: ParamsOf<C>) => number;
 	readonly reloadCount: () => number;
@@ -227,6 +228,27 @@ export function makeTestPiChord(): TestPiChord {
 			data: projected as TData,
 			can: { ...(data.snapshot?.can ?? {}) } as Readonly<Record<TTick, boolean>>,
 		};
+	};
+
+	const eventListeners = new WeakMap<Contract, Map<string, Map<string, Set<(v: unknown) => void>>>>();
+	const getEventSet = (Type: Contract, params: object, event: string) => {
+		let byKey = eventListeners.get(Type);
+		if (byKey === undefined) {
+			byKey = new Map();
+			eventListeners.set(Type, byKey);
+		}
+		const key = paramsKey(params);
+		let byEvent = byKey.get(key);
+		if (byEvent === undefined) {
+			byEvent = new Map();
+			byKey.set(key, byEvent);
+		}
+		let set = byEvent.get(event);
+		if (set === undefined) {
+			set = new Set();
+			byEvent.set(event, set);
+		}
+		return set;
 	};
 
 	const service: PiChordService = {
@@ -442,6 +464,26 @@ export function makeTestPiChord(): TestPiChord {
 			});
 		},
 
+		events: <C extends Contract, A = unknown, TTick extends TickName<C> | undefined = undefined>(
+			Type: C,
+			params: ParamsOf<C>,
+			opts: { readonly event: string; readonly tick?: TTick | undefined; readonly linger?: boolean | undefined },
+		): Stream.Stream<A, ChordQueryError> =>
+			Stream.callback<A, ChordQueryError>((queue) =>
+				Effect.gen(function* () {
+					const set = getEventSet(Type, params as object, opts.event);
+					const listener = (value: unknown) => {
+						Queue.offerUnsafe(queue, value as A);
+					};
+					set.add(listener);
+					yield* Effect.addFinalizer(() =>
+						Effect.sync(() => {
+							set.delete(listener);
+						}),
+					);
+				}),
+			),
+
 		retry<C extends Contract>(Type: C, params: ParamsOf<C>): Effect.Effect<void> {
 			return Effect.sync(() => {
 				const entry = store.get(Type)?.get(paramsKey(params as object));
@@ -525,6 +567,11 @@ export function makeTestPiChord(): TestPiChord {
 			});
 		},
 		stats: computeStats,
+		emitEvent: (Type, params, event, payload) => {
+			for (const listener of [...getEventSet(Type, params as object, event)]) {
+				listener(payload);
+			}
+		},
 		retriesOf: (Type, params) => {
 			const entry = store.get(Type)?.get(paramsKey(params as object));
 			return entry !== undefined ? getState(entry.ref).retries : 0;

@@ -1,7 +1,15 @@
-import { type ChordError, isChordError, PluginError } from "@earendil-works/pi-roam/v1";
+import { type ChordError, isChordError, type MessageData, PluginError } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 
 const FALLBACK_ERROR_MESSAGE = "Something went wrong.";
+
+/** Serialized Pi Roam `MessageData` envelope preserved on typed Chord errors. */
+export const LocalizedMessageDataSchema = Schema.Struct({
+	namespace: Schema.String,
+	key: Schema.String,
+	params: Schema.Array(Schema.Unknown),
+});
+export type LocalizedMessageData = typeof LocalizedMessageDataSchema.Type;
 
 /**
  * Raised when a Chord target or member cannot be accessed: denied, revoked,
@@ -12,6 +20,7 @@ export class ChordUnavailableError extends Schema.TaggedError<ChordUnavailableEr
 	code: Schema.String,
 	reason: Schema.optional(Schema.String),
 	why: Schema.optional(Schema.String),
+	i18n: Schema.optional(LocalizedMessageDataSchema),
 	message: Schema.String,
 }) {}
 
@@ -23,6 +32,7 @@ export class ChordFailedError extends Schema.TaggedError<ChordFailedError>()("Ch
 	contract: Schema.optional(Schema.String),
 	code: Schema.String,
 	reason: Schema.optional(Schema.String),
+	i18n: Schema.optional(LocalizedMessageDataSchema),
 	message: Schema.String,
 	retryable: Schema.Boolean,
 }) {}
@@ -34,6 +44,7 @@ export class ChordRefusedError extends Schema.TaggedError<ChordRefusedError>()("
 	contract: Schema.optional(Schema.String),
 	code: Schema.String,
 	reason: Schema.optional(Schema.String),
+	i18n: Schema.optional(LocalizedMessageDataSchema),
 	message: Schema.String,
 }) {}
 
@@ -43,6 +54,7 @@ export class ChordRefusedError extends Schema.TaggedError<ChordRefusedError>()("
 export class ChordInvalidParamsError extends Schema.TaggedError<ChordInvalidParamsError>()("ChordInvalidParamsError", {
 	contract: Schema.optional(Schema.String),
 	reason: Schema.String,
+	i18n: Schema.optional(LocalizedMessageDataSchema),
 	message: Schema.String,
 }) {}
 
@@ -73,59 +85,89 @@ export function isChordInvalidParamsError(u: unknown): u is ChordInvalidParamsEr
 	return u instanceof ChordInvalidParamsError;
 }
 
+function isLocalizedMessageData(value: unknown): value is LocalizedMessageData {
+	if (typeof value !== "object" || value === null) return false;
+	const candidate = value as {
+		readonly namespace?: unknown;
+		readonly key?: unknown;
+		readonly params?: unknown;
+	};
+	return (
+		typeof candidate.namespace === "string" && typeof candidate.key === "string" && Array.isArray(candidate.params)
+	);
+}
+
 /**
- * Safely extracts a localized message key from a Chord/Plugin error's
- * `details.message` envelope (`{ namespace, key, params }`). Never throws.
+ * Safely extracts a localized `MessageData` envelope from either a typed
+ * `Chord*Error` (`error.i18n`) or a raw Chord/Plugin error (`error.details.message`).
  */
-function extractLocalizedMessageKey(error: unknown): string | undefined {
+export function extractLocalizedMessageData(error: unknown): LocalizedMessageData | undefined {
 	try {
-		if (typeof error !== "object" || error === null || !("details" in error)) {
-			return undefined;
+		if (typeof error !== "object" || error === null) return undefined;
+		if ("i18n" in error) {
+			const i18n = (error as { readonly i18n?: unknown }).i18n;
+			if (isLocalizedMessageData(i18n)) return i18n;
 		}
-		const details = (error as { readonly details?: unknown }).details;
-		if (typeof details !== "object" || details === null || !("message" in details)) {
-			return undefined;
+		if ("details" in error) {
+			const details = (error as { readonly details?: unknown }).details;
+			if (typeof details === "object" && details !== null && "message" in details) {
+				const message = (details as { readonly message?: unknown }).message;
+				if (isLocalizedMessageData(message)) return message;
+			}
 		}
-		const message = (details as { readonly message?: unknown }).message;
-		if (typeof message !== "object" || message === null) {
-			return undefined;
-		}
-		const candidate = message as {
-			readonly namespace?: unknown;
-			readonly key?: unknown;
-			readonly params?: unknown;
-		};
-		return typeof candidate.namespace === "string" &&
-			typeof candidate.key === "string" &&
-			Array.isArray(candidate.params)
-			? candidate.key
-			: undefined;
+		return undefined;
 	} catch {
 		return undefined;
 	}
 }
 
 /**
- * Formats any thrown value into a safe display string. Never throws, even for
- * null-prototype objects or throwing `message` / `details` / `toString` getters.
+ * Formats any thrown value into a safe human-readable display string.
+ * Never overwrites a readable `error.message` with a raw camelCase `details.message.key`.
+ * Never throws, even for null-prototype objects or throwing getters.
  */
 export function formatChordErrorMessage(error: unknown): string {
 	try {
-		const localizedKey = extractLocalizedMessageKey(error);
-		if (localizedKey !== undefined) {
-			return localizedKey;
-		}
 		if (error instanceof Error) {
-			return error.message.length > 0 ? error.message : error.name || FALLBACK_ERROR_MESSAGE;
+			if (error.message.length > 0) return error.message;
+			const localized = extractLocalizedMessageData(error);
+			if (localized !== undefined) return localized.key;
+			return error.name || FALLBACK_ERROR_MESSAGE;
 		}
 		if (typeof error === "string") {
 			return error.length > 0 ? error : FALLBACK_ERROR_MESSAGE;
 		}
+		if (typeof error === "object" && error !== null && "message" in error) {
+			const msg = (error as { readonly message?: unknown }).message;
+			if (typeof msg === "string" && msg.length > 0) return msg;
+		}
+		const localized = extractLocalizedMessageData(error);
+		if (localized !== undefined) return localized.key;
 		const text = String(error);
 		return text.length > 0 ? text : FALLBACK_ERROR_MESSAGE;
 	} catch {
 		return FALLBACK_ERROR_MESSAGE;
 	}
+}
+
+/**
+ * Renders a Chord error in the active language via `i18n.render(...)` when it
+ * carries a `MessageData` envelope and a translation resolves; otherwise falls
+ * back to the human-readable `formatChordErrorMessage(error)`.
+ */
+export function renderChordError(error: unknown, i18n?: { readonly render: (data: MessageData) => string }): string {
+	const localized = extractLocalizedMessageData(error);
+	if (localized !== undefined && i18n !== undefined) {
+		try {
+			const rendered = i18n.render(localized as MessageData);
+			if (rendered.length > 0 && rendered !== localized.key) {
+				return rendered;
+			}
+		} catch {
+			// Fall back to human-readable message.
+		}
+	}
+	return formatChordErrorMessage(error);
 }
 
 export interface ClassifyChordErrorOptions {
@@ -163,7 +205,8 @@ function classifyKnownChordError(
 	forCommand: boolean,
 ): ChordCommandError {
 	const message = formatChordErrorMessage(error);
-	const why = extractLocalizedMessageKey(error);
+	const i18n = extractLocalizedMessageData(error);
+	const why = i18n?.key;
 
 	switch (error.code) {
 		case "forbidden":
@@ -174,6 +217,7 @@ function classifyKnownChordError(
 				code: error.code,
 				...(error.reason !== undefined ? { reason: error.reason } : {}),
 				...(why !== undefined ? { why } : {}),
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 			});
 
@@ -182,6 +226,7 @@ function classifyKnownChordError(
 				return new ChordInvalidParamsError({
 					...(contract !== undefined ? { contract } : {}),
 					reason: error.reason,
+					...(i18n !== undefined ? { i18n } : {}),
 					message,
 				});
 			}
@@ -190,6 +235,7 @@ function classifyKnownChordError(
 					...(contract !== undefined ? { contract } : {}),
 					code: error.code,
 					reason: error.reason,
+					...(i18n !== undefined ? { i18n } : {}),
 					message,
 				});
 			}
@@ -197,6 +243,7 @@ function classifyKnownChordError(
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
 				reason: error.reason,
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 				retryable: false,
 			});
@@ -207,6 +254,7 @@ function classifyKnownChordError(
 					...(contract !== undefined ? { contract } : {}),
 					code: error.code,
 					...(error.reason !== undefined ? { reason: error.reason } : {}),
+					...(i18n !== undefined ? { i18n } : {}),
 					message,
 				});
 			}
@@ -214,6 +262,7 @@ function classifyKnownChordError(
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
 				...(error.reason !== undefined ? { reason: error.reason } : {}),
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 				retryable: false,
 			});
@@ -223,6 +272,7 @@ function classifyKnownChordError(
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
 				...(error.reason !== undefined ? { reason: error.reason } : {}),
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 				retryable: error.reason !== "undeclared" && error.reason !== "version" && error.reason !== "storage_failed",
 			});
@@ -232,6 +282,7 @@ function classifyKnownChordError(
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
 				...(error.reason !== undefined ? { reason: error.reason } : {}),
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 				retryable: error.reason === "updating",
 			});
@@ -241,6 +292,7 @@ function classifyKnownChordError(
 			return new ChordFailedError({
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 				retryable: true,
 			});
@@ -273,10 +325,13 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 			...(error.contract !== undefined ? { contract: error.contract } : contract !== undefined ? { contract } : {}),
 			code: error.code,
 			...(error.reason !== undefined ? { reason: error.reason } : {}),
+			...(error.i18n !== undefined ? { i18n: error.i18n } : {}),
 			message: error.message,
 			retryable: false,
 		});
 	}
+
+	const i18n = extractLocalizedMessageData(error);
 
 	if (isChordError(error)) {
 		return classifyKnownChordError(error, contract, forCommand);
@@ -288,12 +343,14 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 			return new ChordRefusedError({
 				...(contract !== undefined ? { contract } : {}),
 				code: error.code,
+				...(i18n !== undefined ? { i18n } : {}),
 				message,
 			});
 		}
 		return new ChordFailedError({
 			...(contract !== undefined ? { contract } : {}),
 			code: error.code,
+			...(i18n !== undefined ? { i18n } : {}),
 			message,
 			retryable: false,
 		});
@@ -302,12 +359,13 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 	const code = readStringCode(error);
 	if (code === "not_found" || code === "forbidden" || code === "gone" || code === "released") {
 		const reason = readStringReason(error);
-		const why = extractLocalizedMessageKey(error);
+		const why = i18n?.key;
 		return new ChordUnavailableError({
 			...(contract !== undefined ? { contract } : {}),
 			code,
 			...(reason !== undefined ? { reason } : {}),
 			...(why !== undefined ? { why } : {}),
+			...(i18n !== undefined ? { i18n } : {}),
 			message: formatChordErrorMessage(error),
 		});
 	}
@@ -318,6 +376,7 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 			return new ChordInvalidParamsError({
 				...(contract !== undefined ? { contract } : {}),
 				reason,
+				...(i18n !== undefined ? { i18n } : {}),
 				message: formatChordErrorMessage(error),
 			});
 		}
@@ -326,6 +385,7 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 				...(contract !== undefined ? { contract } : {}),
 				code,
 				reason,
+				...(i18n !== undefined ? { i18n } : {}),
 				message: formatChordErrorMessage(error),
 			});
 		}
@@ -333,6 +393,7 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 			...(contract !== undefined ? { contract } : {}),
 			code,
 			reason,
+			...(i18n !== undefined ? { i18n } : {}),
 			message: formatChordErrorMessage(error),
 			retryable: false,
 		});
@@ -344,6 +405,7 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 			...(contract !== undefined ? { contract } : {}),
 			code,
 			...(reason !== undefined ? { reason } : {}),
+			...(i18n !== undefined ? { i18n } : {}),
 			message: formatChordErrorMessage(error),
 			retryable: reason !== "undeclared" && reason !== "version" && reason !== "storage_failed",
 		});
@@ -352,6 +414,7 @@ export function classifyChordError(error: unknown, options?: ClassifyChordErrorO
 	return new ChordFailedError({
 		...(contract !== undefined ? { contract } : {}),
 		code: code ?? "unknown",
+		...(i18n !== undefined ? { i18n } : {}),
 		message: formatChordErrorMessage(error),
 		retryable: false,
 	});

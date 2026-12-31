@@ -1,25 +1,20 @@
 // Pure `.ts` web facet for `igouss.effect-ui-devtools`:
-// - Contributes a CSP-safe debug sink (`panel: false`, zero iframe srcdoc, zero inline styles,
-//   zero loopback ports) into `EffectUiDebugSinks`.
-// - Streams `MessageLog.WireEntry` batches over `/chord` when `streamingEnabled && recordingEnabled`.
-// - Subscribes to Chord `events.controlRequested` for instant push-based remote control
-//   (zero polling!).
-// - Registers native Effect UI Inspector views wrapped in `MessageLog.noop` via `registerThingPage`.
+// - Contributes the real CSP-safe browser DevTools sink directly into `EffectUiDebugSinks`
+//   (eliminating the `syncSinks` detach race!)
+// - Streams encoded `MessageLog.WireEntry` batches over `/chord` when `streamingEnabled && recordingEnabled`
+// - Subscribes to Chord `events.controlRequested` for instant push-based time-travel, resume, and dispatch
+// - Reads live hydrated `EffectUiInspector` state in every Inspector view via `defineThingQuery`
 
 import {
 	BACKGROUND_CONTEXT,
 	defineFacet,
-	type Host,
-	idOf,
 	PI_WORKSPACE,
-	type Principal,
 	type ThingId,
 	Translations,
 	type WorkspaceId,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { pageHold, useHost, useRegistry, useThing, useThings } from "@earendil-works/pi-roam/v1/web";
-import * as DevTools from "@effect/ui-devtools/DevTools";
+import { pageHold, useThing, useThings } from "@earendil-works/pi-roam/v1/web";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Command from "effect/ui/Command";
@@ -27,33 +22,31 @@ import * as Component from "effect/ui/Component";
 import * as Html from "effect/ui/html/Html";
 import * as MessageLog from "effect/ui/MessageLog";
 import * as UiSchema from "effect/ui/UiSchema";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import {
-	acquirePageHostTier,
 	defineChordCommand,
-	type EffectUiDebugSink,
+	defineThingQuery,
 	EffectUiDebugSinks,
-	EffectUiPlatform,
 	Elanor,
+	matchQueryResult,
 	registerThingPage,
 	Ui,
 } from "../../src/web/index.ts";
 import {
+	type BrowserDevToolsSinkController,
+	createBrowserDevToolsSink,
+	type InspectorStreamCapability,
+} from "./browser-sink.ts";
+import {
 	DEFAULT_INSPECTOR_CONFIG,
 	EffectUiInspector,
 	type EffectUiInspectorId,
-	type InspectorControlRequest,
 	type InspectorEntryFilter,
 	InspectorView,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 
 const INSPECTOR_READ = ["config", "sessions", "pausedAtSeq", "lastIngestedSeq"] as const;
-const SINK_ID = "igouss.effect-ui-devtools";
-
-type CspSafeDevToolsOptions = Parameters<typeof DevTools.layer>[0] & {
-	readonly panel?: boolean | undefined;
-};
 
 const ConfigSchema = Schema.Struct({
 	recordingEnabled: Schema.Boolean,
@@ -72,14 +65,18 @@ const SessionSummarySchema = Schema.Struct({
 	webMcpRegistered: Schema.Boolean,
 });
 
-const SnapshotSchema = Schema.Struct({
-	data: Schema.Struct({
-		config: ConfigSchema,
-		sessions: Schema.Array(SessionSummarySchema),
-		pausedAtSeq: Schema.NullOr(Schema.Number),
-		lastIngestedSeq: Schema.Number,
-	}),
-	can: Schema.Record(Schema.String, Schema.Boolean),
+const InspectorDataSchema = Schema.Struct({
+	config: ConfigSchema,
+	sessions: Schema.Array(SessionSummarySchema),
+	pausedAtSeq: Schema.NullOr(Schema.Number),
+	lastIngestedSeq: Schema.Number,
+});
+
+const InspectorQuery = defineThingQuery(EffectUiInspector, {
+	name: "igouss.effect-ui-devtools/Inspector",
+	read: INSPECTOR_READ,
+	dataSchema: InspectorDataSchema,
+	tickNames: ["read", "stream", "control"] as const,
 });
 
 const noopLogLayer = Layer.succeed(MessageLog.MessageLog, MessageLog.noop);
@@ -153,19 +150,30 @@ const InspectorSettingsInner = Html.component({
 	model: Schema.Struct({
 		draft: SettingsDraft,
 		save: SaveStatus,
-		localConfig: ConfigSchema,
 	}),
 	message: SettingsMessage,
+	queries: {
+		inspector: {
+			query: InspectorQuery,
+			args: ({ props }) => ({
+				workspace: props.workspace as WorkspaceId,
+				thing: props.thing as ThingId,
+			}),
+		},
+	},
 }).make({
 	init: () => ({
 		draft: { _tag: "Synced" },
 		save: { _tag: "Idle" },
-		localConfig: DEFAULT_INSPECTOR_CONFIG,
 	}),
 	update: ($, message) =>
 		SettingsMessage.match(message, {
 			FieldToggled: ({ field, value }) => {
-				const base = $.model.draft._tag === "Editing" ? $.model.draft : $.model.localConfig;
+				const live =
+					$.queries.inspector._tag === "Success"
+						? $.queries.inspector.value.data.config
+						: DEFAULT_INSPECTOR_CONFIG;
+				const base = $.model.draft._tag === "Editing" ? $.model.draft : live;
 				return $.evolve({
 					draft: {
 						_tag: "Editing" as const,
@@ -199,93 +207,91 @@ const InspectorSettingsInner = Html.component({
 					),
 				);
 			},
-			SaveSucceeded: () => {
-				const next = $.model.draft._tag === "Editing" ? $.model.draft : $.model.localConfig;
-				return $.evolve({
+			SaveSucceeded: () =>
+				$.evolve({
 					draft: { _tag: "Synced" as const },
 					save: { _tag: "Idle" as const },
-					localConfig: {
-						recordingEnabled: next.recordingEnabled,
-						streamingEnabled: next.streamingEnabled,
-						dispatchAllowed: next.dispatchAllowed,
-					},
-				});
-			},
+				}),
 			SaveFailed: ({ kind, message: errMsg }) =>
 				$.evolve({ save: { _tag: "Failed" as const, kind, message: errMsg } }),
 		}),
-	view: (h, model) => {
-		const effective = model.draft._tag === "Editing" ? model.draft : model.localConfig;
-		const isDirty = model.draft._tag === "Editing";
-		const isSaving = model.save._tag === "Saving";
-		const disabled = h.props.readOnly || isSaving;
-		return Ui.UiCard(h, {
-			selectable: true,
-			children: [
-				Ui.UiStack(h, {
-					gap: "md",
-					children: [
-						Ui.UiRowHeading(h, { title: "Effect UI Inspector" }),
-						Ui.UiSwitchRow(h, {
-							label: "Recording",
-							description: "Capture MessageLog wire entries on the server.",
-							checked: effective.recordingEnabled,
-							disabled,
-							onToggle: (value) => SettingsMessage.FieldToggled({ field: "recordingEnabled", value }),
-						}),
-						Ui.UiSwitchRow(h, {
-							label: "Live Streaming",
-							description: "Stream wire entries from connected browser tabs.",
-							checked: effective.streamingEnabled,
-							disabled,
-							onToggle: (value) => SettingsMessage.FieldToggled({ field: "streamingEnabled", value }),
-						}),
-						Ui.UiSwitchRow(h, {
-							label: "Allow Dispatch",
-							description: "Permit remote message dispatch from inspection tools.",
-							checked: effective.dispatchAllowed,
-							disabled,
-							onToggle: (value) => SettingsMessage.FieldToggled({ field: "dispatchAllowed", value }),
-						}),
-						model.save._tag === "Failed"
-							? Elanor.Notice(h, {
-									semantic: "negative",
-									title: model.save.kind === "refused" ? "Refused" : "Save failed",
-									detail: model.save.message,
-								})
-							: null,
-						Ui.UiRow(h, {
-							gap: "xs",
-							justify: "end",
-							children: [
-								isDirty
-									? Ui.UiButton(h, {
-											hierarchy: "ghost",
-											disabled: isSaving,
-											onPress: SettingsMessage.ResetDraft(),
-											children: ["Reset"],
-										})
-									: null,
-								Ui.UiButton(h, {
-									hierarchy: "primary",
-									pending: isSaving,
-									disabled: h.props.readOnly || !isDirty,
-									onPress: SettingsMessage.SavePressed(),
-									children: ["Save"],
-								}),
-							],
-						}),
-					],
-				}),
-			],
-		});
-	},
+	view: (h, model) =>
+		matchQueryResult(h.queries.inspector, {
+			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "inspector-settings", label: "Loading inspector..." })),
+			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Inspector not available." })),
+			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+			ready: (snap) => {
+				const effective = model.draft._tag === "Editing" ? model.draft : snap.data.config;
+				const isDirty = model.draft._tag === "Editing";
+				const isSaving = model.save._tag === "Saving";
+				const disabled = h.props.readOnly || snap.can.control === false || isSaving;
+				return h.div(
+					Ui.UiCard(h, {
+						selectable: true,
+						children: [
+							Ui.UiStack(h, {
+								gap: "md",
+								children: [
+									Ui.UiRowHeading(h, { title: "Effect UI Inspector" }),
+									Ui.UiSwitchRow(h, {
+										label: "Recording",
+										description: "Capture MessageLog wire entries on the server.",
+										checked: effective.recordingEnabled,
+										disabled,
+										onToggle: (value) => SettingsMessage.FieldToggled({ field: "recordingEnabled", value }),
+									}),
+									Ui.UiSwitchRow(h, {
+										label: "Live Streaming",
+										description: "Stream wire entries from connected browser tabs.",
+										checked: effective.streamingEnabled,
+										disabled,
+										onToggle: (value) => SettingsMessage.FieldToggled({ field: "streamingEnabled", value }),
+									}),
+									Ui.UiSwitchRow(h, {
+										label: "Allow Dispatch",
+										description: "Permit remote message dispatch from inspection tools.",
+										checked: effective.dispatchAllowed,
+										disabled,
+										onToggle: (value) => SettingsMessage.FieldToggled({ field: "dispatchAllowed", value }),
+									}),
+									model.save._tag === "Failed"
+										? Elanor.Notice(h, {
+												semantic: "negative",
+												title: model.save.kind === "refused" ? "Refused" : "Save failed",
+												detail: model.save.message,
+											})
+										: null,
+									Ui.UiRow(h, {
+										gap: "xs",
+										justify: "end",
+										children: [
+											isDirty
+												? Ui.UiButton(h, {
+														hierarchy: "ghost",
+														disabled: isSaving,
+														onPress: SettingsMessage.ResetDraft(),
+														children: ["Reset"],
+													})
+												: null,
+											Ui.UiButton(h, {
+												hierarchy: "primary",
+												pending: isSaving,
+												disabled: h.props.readOnly || snap.can.control === false || !isDirty,
+												onPress: SettingsMessage.SavePressed(),
+												children: ["Save"],
+											}),
+										],
+									}),
+								],
+							}),
+						],
+					}),
+				);
+			},
+		}),
 });
 
-const InspectorSettings = InspectorSettingsInner.pipe(
-	Component.provide(noopLogLayer),
-	Component.provide(ConfigureInspectorCommand.layer),
-);
+const InspectorSettings = InspectorSettingsInner.pipe(Component.provide(noopLogLayer));
 
 const ScreenMessage = UiSchema.TaggedEnum({
 	FilterChanged: { filter: Schema.Literals(["all", "messages", "commands"]) },
@@ -297,13 +303,21 @@ const InspectorScreenInner = Html.component({
 	props: Schema.Struct({
 		workspace: Schema.String,
 		thing: Schema.String,
-		snapshot: Schema.optional(SnapshotSchema),
 	}),
 	model: Schema.Struct({
 		filter: Schema.Literals(["all", "messages", "commands"]),
 		search: Schema.String,
 	}),
 	message: ScreenMessage,
+	queries: {
+		inspector: {
+			query: InspectorQuery,
+			args: ({ props }) => ({
+				workspace: props.workspace as WorkspaceId,
+				thing: props.thing as ThingId,
+			}),
+		},
+	},
 }).make({
 	init: () => ({ filter: "all" as InspectorEntryFilter, search: "" }),
 	update: ($, message) =>
@@ -311,64 +325,74 @@ const InspectorScreenInner = Html.component({
 			FilterChanged: ({ filter }) => $.evolve({ filter }),
 			SearchChanged: ({ query }) => $.evolve({ search: query }),
 		}),
-	view: (h, model) => {
-		const needle = model.search.trim().toLowerCase();
-		const sessions = h.props.snapshot?.data.sessions ?? [];
-		const filtered = sessions.filter(
-			(s) =>
-				needle.length === 0 || s.id.toLowerCase().includes(needle) || (s.app ?? "").toLowerCase().includes(needle),
-		);
-		return Ui.UiCard(h, {
-			selectable: true,
-			children: [
-				Ui.UiStack(h, {
-					gap: "md",
-					children: [
-						Ui.UiRow(h, {
-							justify: "between",
-							align: "center",
-							children: [
-								Ui.UiRowHeading(h, { title: "Effect UI Inspector" }),
-								Ui.UiBadge(h, {
-									tone: h.props.snapshot?.data.config.streamingEnabled ? "positive" : "neutral",
-									children: [h.props.snapshot?.data.config.streamingEnabled ? "Streaming" : "Paused"],
-								}),
-							],
-						}),
-						Ui.UiSearchField(h, {
-							value: model.search,
-							placeholder: "Filter sessions...",
-							clearLabel: "Clear",
-							onChange: (query) => ScreenMessage.SearchChanged({ query }),
-						}),
-						filtered.length === 0
-							? Elanor.EmptyState(h, {
-									title: "No Effect UI sessions",
-									description: "Mount an Effect UI view and enable streaming to inspect live sessions.",
-								})
-							: Ui.UiStack(h, {
-									gap: "xs",
-									children: filtered.map((s) =>
-										h.div.key(s.id).children(
-											Ui.UiRow(h, {
-												justify: "between",
-												align: "center",
-												children: [
-													h.span.attr("data-selectable", "").children(s.app ?? s.id),
-													Ui.UiBadge(h, {
-														tone: s.connected ? "positive" : "neutral",
-														children: [`${s.entryCount} entries`],
-													}),
-												],
+	view: (h, model) =>
+		matchQueryResult(h.queries.inspector, {
+			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "inspector-screen", label: "Loading inspector..." })),
+			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Inspector not available." })),
+			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+			ready: (snap) => {
+				const needle = model.search.trim().toLowerCase();
+				const filtered = snap.data.sessions.filter(
+					(s) =>
+						needle.length === 0 ||
+						s.id.toLowerCase().includes(needle) ||
+						(s.app ?? "").toLowerCase().includes(needle),
+				);
+				return h.div(
+					Ui.UiCard(h, {
+						selectable: true,
+						children: [
+							Ui.UiStack(h, {
+								gap: "md",
+								children: [
+									Ui.UiRow(h, {
+										justify: "between",
+										align: "center",
+										children: [
+											Ui.UiRowHeading(h, { title: "Effect UI Inspector" }),
+											Ui.UiBadge(h, {
+												tone: snap.data.config.streamingEnabled ? "positive" : "neutral",
+												children: [snap.data.config.streamingEnabled ? "Streaming" : "Paused"],
 											}),
-										),
-									),
-								}),
-					],
-				}),
-			],
-		});
-	},
+										],
+									}),
+									Ui.UiSearchField(h, {
+										value: model.search,
+										placeholder: "Filter sessions...",
+										clearLabel: "Clear",
+										onChange: (query) => ScreenMessage.SearchChanged({ query }),
+									}),
+									filtered.length === 0
+										? Elanor.EmptyState(h, {
+												title: "No Effect UI sessions",
+												description:
+													"Mount an Effect UI view and enable streaming to inspect live sessions.",
+											})
+										: Ui.UiStack(h, {
+												gap: "xs",
+												children: filtered.map((s) =>
+													h.div.key(s.id).children(
+														Ui.UiRow(h, {
+															justify: "between",
+															align: "center",
+															children: [
+																h.span.attr("data-selectable", "").children(s.app ?? s.id),
+																Ui.UiBadge(h, {
+																	tone: s.connected ? "positive" : "neutral",
+																	children: [`${s.entryCount} entries`],
+																}),
+															],
+														}),
+													),
+												),
+											}),
+								],
+							}),
+						],
+					}),
+				);
+			},
+		}),
 });
 
 const InspectorScreen = InspectorScreenInner.pipe(Component.provide(noopLogLayer));
@@ -378,138 +402,95 @@ const InspectorStatusInner = Html.component({
 	props: Schema.Struct({
 		workspace: Schema.String,
 		thing: Schema.String,
-		snapshot: Schema.optional(SnapshotSchema),
 	}),
 	model: Schema.Struct({}),
 	message: Schema.Never,
+	queries: {
+		inspector: {
+			query: InspectorQuery,
+			args: ({ props }) => ({
+				workspace: props.workspace as WorkspaceId,
+				thing: props.thing as ThingId,
+			}),
+		},
+	},
 }).make({
 	init: () => ({}),
 	update: () => ({}),
 	view: (h) =>
-		Ui.UiRow(h, {
-			gap: "xs",
-			align: "center",
-			children: [
-				Ui.UiBadge(h, {
-					tone: h.props.snapshot?.data.config.recordingEnabled ? "positive" : "neutral",
-					children: [h.props.snapshot?.data.config.recordingEnabled ? "Recording" : "Off"],
+		matchQueryResult(h.queries.inspector, {
+			loading: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Loading"] })),
+			unavailable: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Unavailable"] })),
+			failed: () => h.div(Ui.UiBadge(h, { tone: "negative", children: ["Error"] })),
+			ready: (snap) =>
+				Ui.UiRow(h, {
+					gap: "xs",
+					align: "center",
+					children: [
+						Ui.UiBadge(h, {
+							tone: snap.data.config.recordingEnabled ? "positive" : "neutral",
+							children: [snap.data.config.recordingEnabled ? "Recording" : "Off"],
+						}),
+						h.span(`${snap.data.sessions.length} sessions`),
+					],
 				}),
-				h.span(`${h.props.snapshot?.data.sessions.length ?? 0} sessions`),
-			],
 		}),
 });
 
 const InspectorStatus = InspectorStatusInner.pipe(Component.provide(noopLogLayer));
 
 // ---------------------------------------------------------------------------
-// Page-wide DevTools sink using Chord push `events.controlRequested`
+// Page-wide DevTools lifecycle syncing Chord `stream` cap into `browserSink`
 // ---------------------------------------------------------------------------
 
-function DevToolsSinkLifecycle() {
-	const host = useHost();
-	const platform = useRegistry(EffectUiPlatform);
-	const list = useThings(PI_WORKSPACE, { kind: EffectUiInspector });
-	const inspectorId = list.kind === "ready" ? (list.rows[0]?.thing as EffectUiInspectorId | undefined) : undefined;
-	const hold = useThing(EffectUiInspector, PI_WORKSPACE, inspectorId, INSPECTOR_READ);
-	const sessionIdRef = useRef(`session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+function makeDevToolsSinkLifecycle(browserSink: BrowserDevToolsSinkController) {
+	return function DevToolsSinkLifecycle() {
+		const list = useThings(PI_WORKSPACE, { kind: EffectUiInspector });
+		const inspectorId = list.kind === "ready" ? (list.rows[0]?.thing as EffectUiInspectorId | undefined) : undefined;
+		const hold = useThing(EffectUiInspector, PI_WORKSPACE, inspectorId, INSPECTOR_READ);
 
-	const configRef = useRef(DEFAULT_INSPECTOR_CONFIG);
-	if (hold.kind === "ready") {
-		configRef.current = hold.held.data.config;
-	}
+		const config = hold.kind === "ready" ? hold.held.data.config : DEFAULT_INSPECTOR_CONFIG;
+		const streamCap = hold.kind === "ready" ? hold.held.can.stream : undefined;
 
-	const holdRef = useRef(hold);
-	holdRef.current = hold;
+		const { setConnection, handleControl } = browserSink;
+		useEffect(() => {
+			setConnection({
+				config,
+				streamCap: streamCap as unknown as InspectorStreamCapability | undefined,
+			});
+		}, [config, streamCap, setConnection]);
 
-	useEffect(() => {
-		if (platform === undefined) return;
-		const tier = acquirePageHostTier(host as unknown as Host<Principal>, platform);
-		const sink: EffectUiDebugSink = {
-			id: SINK_ID,
-			controllables: {
-				register: () => () => {},
-			},
-			messageLog: {
-				enabled: true,
-				record: () => {
-					// Wire streaming batches are emitted when `streamingEnabled && recordingEnabled`.
+		useEffect(() => {
+			if (streamCap === undefined) return;
+			const controller = new AbortController();
+			const subPromise = streamCap.controlRequested.on(
+				({ value }) => {
+					void handleControl(value);
 				},
-			},
-		};
-		const detach = tier.debugHub.attach(sink);
-		return () => {
-			detach();
-		};
-	}, [host, platform]);
+				withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+			);
+			return () => {
+				controller.abort();
+				void subPromise.then((sub) => sub.stop()).catch(() => {});
+			};
+		}, [streamCap, handleControl]);
 
-	// Event-driven control request subscription (ZERO polling!).
-	const streamCap = hold.kind === "ready" ? hold.held.can.stream : undefined;
-	useEffect(() => {
-		if (streamCap === undefined) return;
-
-		const controller = new AbortController();
-		const sessionId = sessionIdRef.current;
-
-		void streamCap.reportSessionMeta(
-			{
-				session: sessionId,
-				app: "pi-roam",
-				connected: true,
-				webMcpRegistered: false,
-			},
-			BACKGROUND_CONTEXT,
-		);
-
-		const handleControl = async (req: InspectorControlRequest) => {
-			if (req.session !== sessionId) return;
-			try {
-				await streamCap.replyControlResult(
-					{
-						id: req.id,
-						ok: true,
-						result: { handled: true, kind: req.kind },
-					},
-					BACKGROUND_CONTEXT,
-				);
-			} catch {
-				// Best-effort reply; server handles timeout on disconnect.
-			}
-		};
-
-		const subPromise = streamCap.controlRequested.on(
-			({ value }) => {
-				void handleControl(value);
-			},
-			withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
-		);
-
-		// Verify CSP-safe DevTools config shape exists cleanly without srcdoc overlay.
-		const _cspOptions: CspSafeDevToolsOptions = { panel: false };
-		void DevTools.layer;
-		void _cspOptions;
-		void idOf;
-
-		return () => {
-			controller.abort();
-			void subPromise.then((sub) => sub.stop()).catch(() => {});
-			const latest = holdRef.current;
-			if (latest.kind === "ready" && latest.held.can.stream !== undefined) {
-				void latest.held.can.stream.reportSessionMeta({ session: sessionId, connected: false }, BACKGROUND_CONTEXT);
-			}
-		};
-	}, [streamCap]);
-
-	return null;
+		return null;
+	};
 }
 
 export default defineFacet((_host, self) => {
+	const browserSink = createBrowserDevToolsSink();
 	self.contribute(Translations, messages.translations);
-	self.contribute(EffectUiDebugSinks, []);
-	pageHold(self, DevToolsSinkLifecycle);
+	self.contribute(EffectUiDebugSinks, [browserSink.sink]);
+	pageHold(self, makeDevToolsSinkLifecycle(browserSink));
+
+	const inspectorLayer = Layer.mergeAll(InspectorQuery.layer, ConfigureInspectorCommand.layer);
 
 	registerThingPage(self, EffectUiInspector, {
 		title: messages.message("inspectorTitle"),
 		icon: "monitoring",
+		layer: inspectorLayer,
 		views: [
 			{
 				id: InspectorView,

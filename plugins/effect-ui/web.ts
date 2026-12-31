@@ -6,7 +6,7 @@ import "../../src/kit/theme.css";
 import "../../src/kit/theme-overlays.css";
 import { defineFacet, type Host, type Principal, Translations } from "@earendil-works/pi-roam/v1";
 import { pageHold, useHost, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createEffectUiPlatform } from "../../src/platform.ts";
 import { acquirePageHostTier, EffectUiDebugSinks, EffectUiPlatform } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -15,12 +15,22 @@ function EffectUiHostLifecycle() {
 	const host = useHost();
 	const platform = useRegistry(EffectUiPlatform);
 	const sinks = useRegistry(EffectUiDebugSinks);
+	const translations = useRegistry(Translations);
+	const firstTranslationsRef = useRef(translations);
 
 	useEffect(() => {
 		if (platform === undefined) return;
 		const tier = acquirePageHostTier(host as unknown as Host<Principal>, platform);
 		tier.setDebugSinks(sinks ?? []);
 	}, [host, platform, sinks]);
+
+	useEffect(() => {
+		if (platform === undefined) return;
+		if (firstTranslationsRef.current === translations) return;
+		firstTranslationsRef.current = translations;
+		const tier = acquirePageHostTier(host as unknown as Host<Principal>, platform);
+		tier.markReload();
+	}, [host, platform, translations]);
 
 	useEffect(() => {
 		if (platform === undefined) return;

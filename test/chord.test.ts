@@ -4,9 +4,12 @@ import { type Contract, invalid, type RefState } from "@earendil-works/pi-roam/v
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { type HoldingHost, makePiChord, paramsKey } from "../src/chord.ts";
+import { type HoldingHost, makePiChord, PiChord, paramsKey } from "../src/chord.ts";
+import { defineChordSubscription } from "../src/subscription.ts";
 
 type FakeWatchListener = (
 	call: { readonly kind: "value"; readonly value: unknown } | { readonly kind: "failed"; readonly error: unknown },
@@ -275,6 +278,80 @@ describe("PiChord explicit Ref state machine", () => {
 		assert.deepEqual(res, { ok: true });
 		assert.equal(fake.holdCalls, 0);
 		assert.equal(invoked, 1);
+		pin.unpin();
+	});
+
+	it("falls back to host.hold when hydrated pin is missing a requested read member", async () => {
+		const fake = makeFakeHost();
+		const chord = makePiChord(fake.host, { lingerMs: 0 });
+		const pin = chord.pinHydrated(FakeContract, { id: "partial" } as never, {
+			data: { title: "only-title" },
+			can: { read: {} },
+		});
+
+		const result = await Effect.runPromise(
+			chord
+				.watch(FakeContract, { id: "partial" } as never, ["title", "feed"])
+				.pipe(Stream.take(1), Stream.runCollect),
+		);
+		assert.equal(fake.holdCalls, 1);
+		assert.equal(result[0]?.data.feed, "item-1");
+		pin.unpin();
+	});
+
+	it("streams push EventMembers via PiChord.events and defineChordSubscription", async () => {
+		const fake = makeFakeHost();
+		const chord = makePiChord(fake.host, { lingerMs: 0 });
+		let emitValue: ((v: { readonly value: unknown }) => void) | undefined;
+		const pin = chord.pinHydrated(FakeContract, { id: "ev-1" } as never, {
+			data: { title: "doc" },
+			can: {
+				read: {
+					ping: {
+						on: async (listener: (call: { readonly value: unknown }) => void) => {
+							emitValue = listener;
+							return { stop: async () => {} };
+						},
+					},
+				},
+			},
+		});
+
+		const PingSub = defineChordSubscription({
+			name: "fake/ping",
+			contract: FakeContract,
+			event: "ping",
+			tick: "read" as never,
+			params: (id: string) => ({ id }) as never,
+			schema: Schema.Struct({ n: Schema.Number }),
+			onEvent: (val) => ({ _tag: "Ping" as const, n: val.n }),
+		});
+
+		const sub = PingSub("ev-1");
+		const received: Array<{ readonly _tag: "Ping"; readonly n: number }> = [];
+		await Effect.runPromise(
+			Effect.gen(function* () {
+				const ready = yield* Deferred.make<void>();
+				const fiber = yield* sub.stream.pipe(
+					Stream.take(2),
+					Stream.runForEach((msg) =>
+						Effect.sync(() => {
+							received.push(msg);
+						}),
+					),
+					Effect.forkChild,
+				);
+				yield* Effect.yieldNow;
+				yield* Deferred.succeed(ready, undefined);
+				emitValue?.({ value: { n: 1 } });
+				emitValue?.({ value: { n: 2 } });
+				yield* Fiber.join(fiber);
+			}).pipe(Effect.provide(Layer.succeed(PiChord, chord)), Effect.scoped),
+		);
+		assert.deepEqual(received, [
+			{ _tag: "Ping", n: 1 },
+			{ _tag: "Ping", n: 2 },
+		]);
 		pin.unpin();
 	});
 });

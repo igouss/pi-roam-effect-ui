@@ -5,9 +5,9 @@ Companion Pi Roam plugin (`igouss.effect-ui-devtools`, default `off`, icon `moni
 ## Highlights (v2)
 
 - Single-source contract: `EffectUiInspector` (`contract.ts`) compiles request, result, and configuration schemas directly from `effect/Schema` via `toPiSchema(...)`.
-- Event-driven control push: Control requests are pushed immediately over Chord remote `events.controlRequested` (`self.events()`), eliminating client polling (`pollControlRequests`).
-- Pure `.ts` Inspector UI: `web.ts` registers native Effect UI Inspector views wrapped in `MessageLog.noop` via `registerThingPage` with zero `.tsx` files and zero React UI logic.
-- Zero runtime weight when off: Attaches to `igouss.effect-ui` through the `EffectUiDebugSinks` Chord Web Registry (`MessageLog` + `BrowserHost.Controllables` fanout) only while enabled.
+- Event-driven control push and real browser sink: `browser-sink.ts` streams encoded `MessageLog.WireEntry` batches over `/chord` (preserving `Schema.Redacted` placeholders), buffers raw history for `Controllable.pause` time-travel, and executes `show-entry`, `resume`, and `dispatch` pushed over Chord remote `events.controlRequested` (`self.events()`), eliminating client polling.
+- Live hydrated Inspector UI: `web.ts` registers pure `.ts` Effect UI Inspector views wrapped in `MessageLog.noop` via `registerThingPage`, reading live server state through `defineThingQuery(EffectUiInspector, ...)`.
+- Zero runtime weight when off: Contributes the sink directly to `igouss.effect-ui`'s `EffectUiDebugSinks` Chord Web Registry (`MessageLog` + `BrowserHost.Controllables` fanout) only while enabled.
 - First-class WebMCP: Runs `DevTools.layer({ panel: false, webMcp })`, exposing `effect_ui_*` tools to `document.modelContext` and automatically unregistering them via `Effect.abortSignal` on plugin disable or reload.
 
 ## Security and CSP

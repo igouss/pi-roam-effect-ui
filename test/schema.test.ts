@@ -21,6 +21,7 @@ import {
 	isChordInvalidParamsError,
 	isChordRefusedError,
 	isChordUnavailableError,
+	renderChordError,
 } from "../src/errors.ts";
 import { contractReadSnapshotSchema, fromPiSchema, piSchemaStruct, toPiSchema } from "../src/schema.ts";
 
@@ -150,5 +151,20 @@ describe("error bridge", () => {
 		assert.equal(formatChordErrorMessage(throwing), "Something went wrong.");
 		assert.equal(formatChordErrorMessage("Custom message"), "Custom message");
 		assert.equal(formatChordErrorMessage(new Error("Oops")), "Oops");
+	});
+
+	it("preserves human fallback message and localized MessageData envelope on Chord errors", () => {
+		const localized = { namespace: "igouss.test", key: "errDispatchDisabled", params: [] };
+		const err = invalid("args", "Dispatch is disabled.", { message: localized });
+		assert.equal(formatChordErrorMessage(err), "Dispatch is disabled.");
+
+		const classified = classifyChordError(err, { contract: "Inspector", forCommand: true });
+		assert.equal(classified.message, "Dispatch is disabled.");
+		assert.deepEqual(classified.i18n, localized);
+
+		// Fallback to human message when i18n renders raw key
+		assert.equal(renderChordError(classified, { render: (data) => data.key }), "Dispatch is disabled.");
+		// Uses translated string when catalog resolves it
+		assert.equal(renderChordError(classified, { render: () => "L'envoi est désactivé." }), "L'envoi est désactivé.");
 	});
 });
