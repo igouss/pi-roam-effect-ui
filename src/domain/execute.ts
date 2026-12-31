@@ -7,10 +7,10 @@
 // - `tryExecuteDomainCommandSync` fast path for zero-lock `Documents.line` commits
 
 import type { Envelope } from "@alchemy.run/domain/Aggregate";
-import { make as makeRequestContext } from "@alchemy.run/domain/RequestContext";
 import type { ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -27,15 +27,8 @@ export class DomainInvariantViolation extends Schema.TaggedError<DomainInvariant
 ) {}
 
 // Mirror key matching `CurrentThingCall` in `src/domain/index.ts` without circular import.
-const ThingCallRefSchema = Schema.Struct({
-	thing: Schema.String as unknown as Schema.Codec<ThingId, string>,
-	workspace: Schema.String as unknown as Schema.Codec<WorkspaceId, string>,
-	caller: Schema.Unknown,
-	granted: Schema.Array(Schema.String),
-});
-class ThingCallContext extends makeRequestContext<ThingCallContext>()(
+class ThingCallContext extends Context.Service<ThingCallContext, DomainCallContextInfo>()(
 	"igouss.effect-ui/CurrentThingCall",
-	ThingCallRefSchema,
 ) {}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -47,7 +40,7 @@ function withDecideEnv<A, E, R>(
 	effect: Effect.Effect<A, E, R>,
 	nowUtc: DateTime.Utc,
 	callInfo: DomainCallContextInfo,
-): Effect.Effect<A, E, Exclude<R, typeof ThingCallContext>> {
+): Effect.Effect<A, E, Exclude<R, ThingCallContext>> {
 	const millis = DateTime.toEpochMillis(nowUtc);
 	const nanos = BigInt(millis) * 1_000_000n;
 	return Clock.clockWith((clock) =>
@@ -63,7 +56,7 @@ function withDecideEnv<A, E, R>(
 	).pipe((eff) => Effect.provideService(eff as Effect.Effect<A, E, R>, ThingCallContext, callInfo)) as Effect.Effect<
 		A,
 		E,
-		Exclude<R, typeof ThingCallContext>
+		Exclude<R, ThingCallContext>
 	>;
 }
 

@@ -54,6 +54,7 @@
           unpack = unpackNpmTarball { inherit fetchurl stdenvNoCC; };
           effectPkg = unpack "node_modules/effect" "effect";
           devtoolsPkg = unpack "node_modules/@effect/ui-devtools" "effect-ui-devtools";
+          domainPkg = unpack "node_modules/@alchemy.run/domain" "alchemy-domain";
           extraRm = [
             "test"
             "docs"
@@ -93,10 +94,11 @@
           installPhase = ''
             runHook preInstall
             dest="$out/share/pi-plugins/${name}"
-            mkdir -p "$dest/node_modules/@effect"
+            mkdir -p "$dest/node_modules/@effect" "$dest/node_modules/@alchemy.run"
             cp -a . "$dest/"
             cp -rL "${effectPkg}" "$dest/node_modules/effect"
             cp -rL "${devtoolsPkg}" "$dest/node_modules/@effect/ui-devtools"
+            cp -rL "${domainPkg}" "$dest/node_modules/@alchemy.run/domain"
             chmod -R u+w "$dest/node_modules"
             runHook postInstall
           '';
