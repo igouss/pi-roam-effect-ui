@@ -13,8 +13,7 @@ export const UiStack = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = applyDataAttrs(h.div.class("eui-stack").attr("data-gap", options.gap ?? "sm"), options.data);
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiRow = <Msg, C extends View.Children<Msg> = []>(
@@ -28,16 +27,7 @@ export const UiRow = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = applyDataAttrs(
-		h.div.class("eui-row").attrs({
-			"data-gap": options.gap ?? "sm",
-			"data-wrap": options.wrap ? "" : undefined,
-			"data-align": options.align,
-			"data-justify": options.justify,
-		}),
-		options.data,
-	);
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiCard = <Msg, C extends View.Children<Msg> = []>(
@@ -50,14 +40,7 @@ export const UiCard = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = applyDataAttrs(
-		h.section.class("eui-card").attrs({
-			"data-selectable": options.selectable ? "" : undefined,
-			"data-tone": options.tone,
-		}),
-		options.data,
-	);
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiTitleRow = <Msg, C extends View.Children<Msg> = []>(
@@ -69,20 +52,7 @@ export const UiTitleRow = <Msg, C extends View.Children<Msg> = []>(
 		readonly actions?: C | undefined;
 	},
 ) => {
-	const level = options.headingLevel ?? 2;
-	const headingTag =
-		level === 1 ? h.h1 : level === 2 ? h.h2 : level === 3 ? h.h3 : level === 4 ? h.h4 : level === 5 ? h.h5 : h.h6;
-	return h.div
-		.class("eui-title-row")
-		.children(
-			h.div
-				.class("eui-title-row-text")
-				.children(
-					headingTag.class("eui-title-row-heading").children(options.title),
-					options.description ? h.p.class("eui-title-row-description").children(options.description) : null,
-				),
-			options.actions ? h.div.class("eui-row").children(options.actions) : null,
-		);
+	// TODO
 };
 
 export const UiRowHeading = <Msg, C extends View.Children<Msg> = []>(
@@ -92,9 +62,9 @@ export const UiRowHeading = <Msg, C extends View.Children<Msg> = []>(
 		readonly actions?: C | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-row-heading")
-		.children(h.span(options.title), options.actions ? h.div.class("eui-row").children(options.actions) : null);
+	{
+	// TODO
+};
 
 export const UiRowList = <Msg, C extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -103,11 +73,7 @@ export const UiRowList = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = h.div.class("eui-row-list").attrs({
-		role: options.ariaLabel ? "list" : undefined,
-		"aria-label": options.ariaLabel,
-	});
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiCheckRow = <Msg>(
@@ -123,31 +89,9 @@ export const UiCheckRow = <Msg>(
 		readonly value?: string | undefined;
 	},
 ) =>
-	h.label
-		.class("eui-check-row")
-		.attr("data-disabled", options.disabled ? "" : undefined)
-		.children(
-			h.div
-				.class("eui-row-main")
-				.children(
-					h.span.class("eui-row-label").children(options.label),
-					options.description ? h.span.class("eui-row-description").children(options.description) : null,
-				),
-			h.input
-				.class("eui-checkbox")
-				.checked(options.checked)
-				.disabled(options.disabled === true)
-				.attrs({
-					id: options.id,
-					name: options.name,
-					value: options.value,
-					type: "checkbox",
-					"data-checked": options.checked ? "" : undefined,
-					"data-unchecked": options.checked ? undefined : "",
-					"data-disabled": options.disabled ? "" : undefined,
-				})
-				.on("change", ({ checked }) => options.onToggle(checked)),
-		);
+	{
+	// TODO
+};
 
 export const UiSwitchRow = <Msg>(
 	h: Html.H<Msg>,
@@ -163,30 +107,9 @@ export const UiSwitchRow = <Msg>(
 		readonly value?: string | undefined;
 	},
 ) =>
-	Switch(h, {
-		props: {
-			checked: options.checked,
-			disabled: options.disabled,
-			readOnly: options.readOnly,
-			required: options.required,
-			name: options.name,
-			value: options.value,
-		},
-		onToggle: ({ checked }) => options.onToggle(checked),
-		view: (parts) =>
-			h.label
-				.class("eui-switch-row")
-				.attr("data-disabled", options.disabled ? "" : undefined)
-				.children(
-					h.div
-						.class("eui-row-main")
-						.children(
-							h.span.class("eui-row-label").children(options.label),
-							options.description ? h.span.class("eui-row-description").children(options.description) : null,
-						),
-					parts.root(h.button.class("eui-switch")).children(parts.thumb(h.span.class("eui-switch-thumb"))),
-				),
-	});
+	{
+	// TODO
+};
 
 export const UiPickRow = <Msg, C extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -199,23 +122,9 @@ export const UiPickRow = <Msg, C extends View.Children<Msg> = []>(
 		readonly trailing?: C | undefined;
 	},
 ) =>
-	h.button
-		.class("eui-pick-row")
-		.attr("type", "button")
-		.attr("aria-pressed", options.selected ? "true" : "false")
-		.attr("data-selected", options.selected ? "" : undefined)
-		.attr("data-disabled", options.disabled ? "" : undefined)
-		.disabled(options.disabled === true)
-		.on("click", options.onSelect)
-		.children(
-			h.div
-				.class("eui-row-main")
-				.children(
-					h.span.class("eui-row-label").children(options.label),
-					options.description ? h.span.class("eui-row-description").children(options.description) : null,
-				),
-			options.trailing ?? null,
-		);
+	{
+	// TODO
+};
 
 export const UiValueRow = <Msg, C extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -227,19 +136,9 @@ export const UiValueRow = <Msg, C extends View.Children<Msg> = []>(
 		readonly trailing?: C | undefined;
 	},
 ) =>
-	h.div.class("eui-value-row").children(
-		h.div
-			.class("eui-row-main")
-			.children(
-				h.span.class("eui-row-label").children(options.label),
-				options.description ? h.span.class("eui-row-description").children(options.description) : null,
-			),
-		h.span
-			.class("eui-row-value")
-			.attr("data-selectable", options.selectable ? "" : undefined)
-			.children(options.value),
-		options.trailing ?? null,
-	);
+	{
+	// TODO
+};
 
 export const UiRowNote = <Msg, C extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -247,8 +146,7 @@ export const UiRowNote = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = h.p.class("eui-row-note");
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiSeparator = <Msg>(
@@ -258,10 +156,7 @@ export const UiSeparator = <Msg>(
 		readonly decorative?: boolean | undefined;
 	},
 ) => {
-	const sep = Separator(h, {
-		props: { orientation: options?.orientation ?? "horizontal" },
-	}).class("eui-separator");
-	return options?.decorative ? sep.attr("role", "none") : sep;
+	// TODO
 };
 
 export const UiBadge = <Msg, C extends View.Children<Msg> = []>(
@@ -271,8 +166,7 @@ export const UiBadge = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const el = h.span.class("eui-badge").attr("data-tone", options.tone ?? "neutral");
-	return options.children ? el.children(options.children) : el;
+	// TODO
 };
 
 export const UiNotice = <Msg, C extends View.Children<Msg> = [], A extends View.Children<Msg> = []>(
@@ -284,22 +178,9 @@ export const UiNotice = <Msg, C extends View.Children<Msg> = [], A extends View.
 		readonly actions?: A | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-notice")
-		.attrs({
-			role: options.tone === "negative" ? "alert" : "status",
-			"data-tone": options.tone ?? "info",
-		})
-		.children(
-			h.div
-				.class("eui-stack")
-				.attrs({ "data-gap": "xs" })
-				.children(
-					options.title ? h.div.class("eui-notice-title").children(options.title) : null,
-					options.children ?? null,
-				),
-			options.actions ? h.div.class("eui-row").children(options.actions) : null,
-		);
+	{
+	// TODO
+};
 
 /**
  * Loading status pairing Pi Roam's `WorkingMark` portal (with pure-CSS
@@ -313,21 +194,9 @@ export const UiLoadingStatus = <Msg>(
 		readonly compact?: boolean | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-loading-status")
-		.attrs({
-			role: "status",
-			"aria-live": "polite",
-			"data-compact": options.compact ? "" : undefined,
-		})
-		.children(
-			h.span
-				.class("eui-working-mark-slot")
-				.attr("aria-hidden", "true")
-				.onMount(WorkingMarkMount({ working: true }))
-				.children(h.span.class("eui-working-mark-fallback")),
-			h.span(options.label),
-		);
+	{
+	// TODO
+};
 
 export const UiErrorLine = <Msg>(
 	h: Html.H<Msg>,
@@ -338,28 +207,9 @@ export const UiErrorLine = <Msg>(
 		readonly onRetry?: NoInfer<Msg> | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-error-line")
-		.attr("role", "alert")
-		.children(
-			h.div
-				.class("eui-stack")
-				.attr("data-gap", "xs")
-				.children(
-					h.span(options.message),
-					options.detail
-						? h.span.class("eui-error-line-detail").attr("data-selectable", "").children(options.detail)
-						: null,
-				),
-			options.retryLabel && options.onRetry !== undefined
-				? UiButton(h, {
-						hierarchy: "ghost",
-						size: "sm",
-						onPress: options.onRetry,
-						children: [options.retryLabel],
-					})
-				: null,
-		);
+	{
+	// TODO
+};
 
 export const UiNotAvailable = <Msg, A extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -369,13 +219,9 @@ export const UiNotAvailable = <Msg, A extends View.Children<Msg> = []>(
 		readonly actions?: A | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-not-available")
-		.children(
-			h.p.class("eui-not-available-title").children(options.title),
-			options.description ? h.p.class("eui-not-available-description").children(options.description) : null,
-			options.actions ? h.div.class("eui-row").children(options.actions) : null,
-		);
+	{
+	// TODO
+};
 
 export const UiEmptyState = <Msg, A extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -385,10 +231,6 @@ export const UiEmptyState = <Msg, A extends View.Children<Msg> = []>(
 		readonly actions?: A | undefined;
 	},
 ) =>
-	h.div
-		.class("eui-empty-state")
-		.children(
-			h.p.class("eui-empty-state-title").children(options.title),
-			options.description ? h.p.class("eui-empty-state-description").children(options.description) : null,
-			options.actions ? h.div.class("eui-row").children(options.actions) : null,
-		);
+	{
+	// TODO
+};

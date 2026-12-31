@@ -6,5 +6,5 @@ import { domainThingTools } from "../../src/worker/index.ts";
 import { SmokeDoc } from "./contract.ts";
 
 export default defineFacet((_host, self) => {
-	domainThingTools(self, SmokeDoc);
+	// TODO
 });

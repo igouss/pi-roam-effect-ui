@@ -31,7 +31,9 @@ export const applyDataAttrs = <
 >(
 	builder: B,
 	data: UiDataAttrs | undefined,
-): B => (data ? builder.attrs(data) : builder);
+): B => {
+	// TODO
+};
 
 export const UiButton = <Msg, C extends View.Children<Msg> = []>(
 	h: Html.H<Msg>,
@@ -50,27 +52,7 @@ export const UiButton = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const disabled = options.disabled === true || options.pending === true;
-	const button = Button(h, {
-		props: {
-			disabled,
-			focusableWhenDisabled: options.focusableWhenDisabled ?? options.pending === true,
-			type: options.type ?? "button",
-		},
-		onPress: options.onPress,
-	})
-		.class("eui-btn")
-		.attrs({
-			id: options.id,
-			title: options.title,
-			"aria-label": options.ariaLabel,
-			"aria-busy": options.pending ? "true" : undefined,
-			"data-hierarchy": options.hierarchy ?? "secondary",
-			"data-size": options.size ?? "md",
-			"data-pending": options.pending ? "" : undefined,
-		});
-	const withData = applyDataAttrs(button, options.data);
-	return options.children ? withData.children(options.children) : withData;
+	// TODO
 };
 
 export const UiIconButton = <Msg, C extends View.Children<Msg> = []>(
@@ -91,27 +73,7 @@ export const UiIconButton = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const disabled = options.disabled === true || options.pending === true;
-	const button = Button(h, {
-		props: {
-			disabled,
-			focusableWhenDisabled: options.focusableWhenDisabled ?? options.pending === true,
-			type: options.type ?? "button",
-		},
-		onPress: options.onPress,
-	})
-		.class("eui-icon-btn")
-		.attrs({
-			id: options.id,
-			title: options.title ?? options.ariaLabel,
-			"aria-label": options.ariaLabel,
-			"aria-busy": options.pending ? "true" : undefined,
-			"data-hierarchy": options.hierarchy ?? "ghost",
-			"data-size": options.size ?? "md",
-			"data-pending": options.pending ? "" : undefined,
-		});
-	const withData = applyDataAttrs(button, options.data);
-	return options.children ? withData.children(options.children) : withData;
+	// TODO
 };
 
 export const UiTextInput = <Msg>(
@@ -133,27 +95,7 @@ export const UiTextInput = <Msg>(
 		readonly onKeyDown?: ((event: Html.KeyPayload) => NoInfer<Msg> | undefined) | undefined;
 	},
 ) => {
-	const input = Input(h, {
-		props: {
-			value: options.value,
-			disabled: options.disabled,
-		},
-		onUpdate: options.onChange ? ({ value }) => options.onChange?.(value) : undefined,
-	})
-		.class("eui-input")
-		.attrs({
-			id: options.id,
-			name: options.name,
-			type: options.type ?? "text",
-			placeholder: options.placeholder,
-			readonly: options.readOnly ? "" : undefined,
-			required: options.required ? "" : undefined,
-			autofocus: options.autoFocus ? "" : undefined,
-			"aria-label": options.ariaLabel,
-			"aria-describedby": options.ariaDescribedBy,
-			"aria-invalid": options.invalid ? "true" : undefined,
-		});
-	return options.onKeyDown ? input.on("keydown", options.onKeyDown, { preventDefault: true }) : input;
+	// TODO
 };
 
 export const UiTextArea = <Msg>(
@@ -174,24 +116,7 @@ export const UiTextArea = <Msg>(
 		readonly ariaDescribedBy?: string | undefined;
 	},
 ) => {
-	const textarea = h.textarea
-		.class("eui-textarea")
-		.value(options.value)
-		.disabled(options.disabled === true)
-		.attrs({
-			id: options.id,
-			name: options.name,
-			placeholder: options.placeholder,
-			rows: options.rows !== undefined ? String(options.rows) : undefined,
-			readonly: options.readOnly ? "" : undefined,
-			required: options.required ? "" : undefined,
-			autofocus: options.autoFocus ? "" : undefined,
-			"aria-label": options.ariaLabel,
-			"aria-describedby": options.ariaDescribedBy,
-			"aria-invalid": options.invalid ? "true" : undefined,
-			"data-disabled": options.disabled ? "" : undefined,
-		});
-	return options.onChange ? textarea.on("input", ({ value }) => options.onChange?.(value)) : textarea;
+	// TODO
 };
 
 export const UiSelect = <Msg>(
@@ -209,30 +134,7 @@ export const UiSelect = <Msg>(
 		readonly ariaDescribedBy?: string | undefined;
 	},
 ) => {
-	const select = h.select
-		.class("eui-select")
-		.value(options.value)
-		.disabled(options.disabled === true)
-		.attrs({
-			id: options.id,
-			name: options.name,
-			required: options.required ? "" : undefined,
-			"aria-label": options.ariaLabel,
-			"aria-describedby": options.ariaDescribedBy,
-			"aria-invalid": options.invalid ? "true" : undefined,
-			"data-disabled": options.disabled ? "" : undefined,
-		})
-		.children(
-			options.options.map((opt) =>
-				h.option
-					.key(opt.value)
-					.attr("value", opt.value)
-					.selected(opt.value === options.value)
-					.disabled(opt.disabled === true)
-					.children(opt.label),
-			),
-		);
-	return options.onChange ? select.on("change", ({ value }) => options.onChange?.(value)) : select;
+	// TODO
 };
 
 export const UiSearchField = <Msg>(
@@ -252,44 +154,7 @@ export const UiSearchField = <Msg>(
 		readonly autoFocus?: boolean | undefined;
 	},
 ) => {
-	const clear = (): Msg | undefined => (options.onClear !== undefined ? options.onClear : options.onChange(""));
-	return h.div.class("eui-search").children(
-		Input(h, {
-			props: {
-				value: options.value,
-				disabled: options.disabled,
-			},
-			onUpdate: ({ value }) => options.onChange(value),
-		})
-			.class("eui-search-input")
-			.attrs({
-				id: options.id,
-				name: options.name,
-				type: "search",
-				placeholder: options.placeholder,
-				autofocus: options.autoFocus === true ? "" : undefined,
-				"aria-label": options.ariaLabel ?? options.placeholder,
-			})
-			.on(
-				"keydown",
-				({ key, composing }) => (key === "Escape" && !composing && options.value.length > 0 ? clear() : undefined),
-				{ preventDefault: true },
-			),
-		options.value.length > 0
-			? h.button
-					.class("eui-icon-btn", "eui-search-clear")
-					.attrs({
-						type: "button",
-						"aria-label": options.clearLabel,
-						title: options.clearLabel,
-						"data-hierarchy": "ghost",
-						"data-size": "sm",
-					})
-					.disabled(options.disabled === true)
-					.on("click", () => clear())
-					.children("\u00d7")
-			: null,
-	);
+	// TODO
 };
 
 export const UiField = <Msg, C extends View.Children<Msg> = []>(
@@ -304,33 +169,5 @@ export const UiField = <Msg, C extends View.Children<Msg> = []>(
 		readonly children?: C | undefined;
 	},
 ) => {
-	const label = h.label
-		.class("eui-field-label")
-		.attr("for", options.id)
-		.children(
-			options.label,
-			options.required ? h.span.class("eui-field-required").attr("aria-hidden", "true").children("*") : null,
-		);
-	return h.div
-		.class("eui-field")
-		.attr("data-disabled", options.disabled ? "" : undefined)
-		.children(
-			label,
-			options.children ?? null,
-			options.description
-				? h.div
-						.class("eui-field-description")
-						.attr("id", options.id ? `${options.id}-description` : undefined)
-						.children(options.description)
-				: null,
-			options.error
-				? h.div
-						.class("eui-field-error")
-						.attrs({
-							id: options.id ? `${options.id}-error` : undefined,
-							role: "alert",
-						})
-						.children(options.error)
-				: null,
-		);
+	// TODO
 };

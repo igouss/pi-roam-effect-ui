@@ -44,24 +44,14 @@ export class CurrentHarnessCtx extends Context.Service<CurrentHarnessCtx, ChordC
 	static chord<A>(
 		fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>,
 	): Effect.Effect<A, ChordCommandError, CurrentHarnessCtx> {
-		return Effect.flatMap(CurrentHarnessCtx, (hCtx) =>
-			Effect.tryPromise({
-				try: (signal) => chord(fn, withAbortSignal(signal, hCtx) as Parameters<typeof chord>[1]),
-				catch: (error) => classifyChordError(error, { contract: "worker-harness", forCommand: true }),
-			}),
-		);
+		// TODO
 	}
 
 	static hold<C extends Contract>(
 		Type: C,
 		params: ParamsOf<C>,
 	): Effect.Effect<Reference<C>, ChordCommandError, CurrentHarnessCtx> {
-		return Effect.flatMap(CurrentHarnessCtx, (hCtx) =>
-			Effect.try({
-				try: () => hold(Type, params, hCtx as Parameters<typeof hold>[2]),
-				catch: (error) => classifyChordError(error, { contract: Type.name, forCommand: true }),
-			}),
-		);
+		// TODO
 	}
 }
 
@@ -85,43 +75,6 @@ export interface HeldDomainThing<DT extends AnyDomainThing = AnyDomainThing> ext
 	readonly readView: <VKey extends keyof DT["views"] & string>(viewKey: VKey) => DomainViewsStateOf<DT>[VKey];
 }
 
-function adaptEffectHarnessPart<Env>(
-	part: EffectHarnessPart<Env>,
-	runtime: ManagedRuntime.ManagedRuntime<Env, never> | undefined,
-): HarnessPart {
-	const { effect: effectFn, ready: readyFn, env: envFn, ...rest } = part;
-	const runMaybe = async <A>(result: MaybeEffectResult<A, Env>, ctx: ChordContext): Promise<A> => {
-		if (Effect.isEffect(result)) {
-			const provided = Effect.provideService(result, CurrentHarnessCtx, ctx) as Effect.Effect<A, unknown, Env>;
-			return await runEffectWithAbortSignal(provided, { signal: ctx.abortSignal, runtime });
-		}
-		return await result;
-	};
-
-	return {
-		...rest,
-		...(effectFn !== undefined
-			? {
-					effect: async (effects: HarnessEffects, ctx: ChordContext) => {
-						await runMaybe(effectFn(effects), ctx);
-					},
-				}
-			: {}),
-		...(readyFn !== undefined
-			? {
-					ready: async (ctx: ChordContext) => {
-						await runMaybe(readyFn(), ctx);
-					},
-				}
-			: {}),
-		...(envFn !== undefined
-			? {
-					env: async (location: HarnessLocation, ctx: ChordContext) => await runMaybe(envFn(location), ctx),
-				}
-			: {}),
-	};
-}
-
 /**
  * Registers a Pi Roam `thingHarness` whose `effect`, `ready`, and `env` hooks
  * accept Effect programs bound to `CurrentChordCtx` and `ctx.abortSignal`.
@@ -136,53 +89,10 @@ export function registerEffectThingHarness<K extends AnyKind, Env = never>(
 			| undefined;
 	},
 ): void {
-	if (options?.part === undefined) {
-		thingHarness(self, Kind);
-		return;
-	}
-	const partFn = options.part;
-	thingHarness(
-		self,
-		Kind,
-		(things, session) => adaptEffectHarnessPart(partFn(things, session), options.runtime) as never,
-	);
+	// TODO
 }
 
 const VIEW_DECODERS = new WeakMap<Schema.Top, (raw: unknown) => unknown>();
-
-function decodeViewValue(spec: DomainViewSpec, raw: unknown): unknown {
-	let decode = VIEW_DECODERS.get(spec.stateSchema);
-	if (decode === undefined) {
-		decode = Schema.decodeUnknownSync(spec.stateSchema as unknown as Schema.Codec<unknown, unknown>);
-		VIEW_DECODERS.set(spec.stateSchema, decode);
-	}
-	try {
-		return decode(raw);
-	} catch {
-		return spec.initialState;
-	}
-}
-
-function wrapHeldDomainThing<DT extends AnyDomainThing>(domainThing: DT, held: HeldThing): HeldDomainThing<DT> {
-	return {
-		...held,
-		can: (tick) => held.granted.has(tick),
-		readView: (viewKey) => {
-			const spec = domainThing.views[viewKey] as DomainViewSpec | undefined;
-			if (spec === undefined) {
-				throw new Error(`Unknown view "${String(viewKey)}" on "${domainThing.name}".`);
-			}
-			const narrowed = withTicks(held.ref as never, spec.tick as never) as
-				| Record<string, { readonly value?: unknown } | undefined>
-				| undefined;
-			const watchable = narrowed?.[viewKey];
-			if (watchable === undefined) {
-				return spec.initialState as DomainViewsStateOf<DT>[typeof viewKey];
-			}
-			return decodeViewValue(spec, watchable.value) as DomainViewsStateOf<DT>[typeof viewKey];
-		},
-	};
-}
 
 /**
  * Resolves a worker Thing reference by explicit `thing` id or automatically via
@@ -195,15 +105,7 @@ export async function resolveWorkerThing<K extends AnyKind, const TTick extends 
 	tick: TTick,
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<WithTicks<K["contract"], [TTick]>> {
-	if (thing !== undefined) {
-		return await getThingWith(Kind, thing, tick, ctx);
-	}
-	const found = await inEffectAt(here, undefined, Kind, ctx);
-	const narrowed = withTicks(found as never, tick as never);
-	if (narrowed === undefined) {
-		throw invalid("args", `${Kind.name} "${tick}" access is not granted here.`);
-	}
-	return narrowed as WithTicks<K["contract"], [TTick]>;
+	// TODO
 }
 
 /**
@@ -219,8 +121,5 @@ export function registerDomainThingHarness<DT extends AnyDomainThing, Env = neve
 		readonly part: (things: readonly HeldDomainThing<DT>[], session: SessionObjects) => EffectHarnessPart<Env>;
 	},
 ): void {
-	thingHarness(self, domainThing.kind, (things, session) => {
-		const wrapped = things.map((held) => wrapHeldDomainThing(domainThing, held));
-		return adaptEffectHarnessPart(options.part(wrapped, session), options.runtime) as never;
-	});
+	// TODO
 }

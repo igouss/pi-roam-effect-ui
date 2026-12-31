@@ -55,31 +55,7 @@ export function defineChordSubscription<
 >(
 	options: DefineChordSubscriptionOptions<C, E, TTick, A, Msg, Deps>,
 ): (deps: Deps) => Subscription.Subscription<Msg, PiChord> {
-	const decode = options.schema !== undefined ? Schema.decodeUnknownSync(options.schema) : undefined;
-	return (deps) =>
-		Subscription.make(options.name, deps, (keyDeps) =>
-			Stream.unwrap(
-				Effect.map(PiChord, (chord) => {
-					const base = chord.events<C, E, unknown, TTick>(options.contract, options.params(keyDeps as Deps), {
-						event: options.event,
-						tick: options.tick,
-						linger: options.linger,
-					});
-					const retried =
-						options.retrySchedule !== undefined ? base.pipe(Stream.retry(options.retrySchedule)) : base;
-					return retried.pipe(
-						Stream.map((raw) => {
-							const decoded = decode !== undefined ? decode(raw) : (raw as A);
-							return options.onEvent(decoded, keyDeps as Deps);
-						}),
-						Stream.catch((error) => {
-							const mapped = options.onError?.(error, keyDeps as Deps);
-							return mapped !== undefined ? Stream.succeed(mapped) : Stream.empty;
-						}),
-					);
-				}),
-			),
-		);
+	// TODO
 }
 
 export interface DefineChordStateSubscriptionOptions<
@@ -115,27 +91,5 @@ export function defineChordStateSubscription<
 >(
 	options: DefineChordStateSubscriptionOptions<C, TData, TTick, Msg, Deps>,
 ): (deps: Deps) => Subscription.Subscription<Msg, PiChord> {
-	return (deps) =>
-		Subscription.make(options.name, deps, (keyDeps) =>
-			Stream.unwrap(
-				Effect.map(PiChord, (chord) => {
-					const base = chord.watch<C, TData, TTick>(
-						options.contract,
-						options.params(keyDeps as Deps),
-						options.read,
-						{ linger: options.linger, ticks: options.ticks },
-					);
-					const retried =
-						options.retrySchedule !== undefined ? base.pipe(Stream.retry(options.retrySchedule)) : base;
-					const shaped = options.emitInitial === false ? retried.pipe(Stream.drop(1)) : retried;
-					return shaped.pipe(
-						Stream.map((snapshot) => options.onSnapshot(snapshot, keyDeps as Deps)),
-						Stream.catch((error) => {
-							const mapped = options.onError?.(error, keyDeps as Deps);
-							return mapped !== undefined ? Stream.succeed(mapped) : Stream.empty;
-						}),
-					);
-				}),
-			),
-		);
+	// TODO
 }

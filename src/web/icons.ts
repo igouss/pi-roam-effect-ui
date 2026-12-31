@@ -89,8 +89,5 @@ export const PI_ICONS = {
 export type PiIconName = keyof typeof PI_ICONS;
 
 export function resolvePiIcon(icon: PiIconName | ComponentType): ComponentType {
-	if (typeof icon === "string") {
-		return PI_ICONS[icon];
-	}
-	return icon;
+	// TODO
 }

@@ -6,22 +6,26 @@ import * as MutableRef from "effect/MutableRef";
 
 export type StateRef<A> = MutableRef.MutableRef<A>;
 
-export const makeState = <A>(initial: A): StateRef<A> => MutableRef.make(initial);
+export const makeState = <A>(initial: A): StateRef<A> => {
+	// TODO
+};
 
-export const getState = <A>(ref: StateRef<A>): A => MutableRef.get(ref);
+export const getState = <A>(ref: StateRef<A>): A => {
+	// TODO
+};
 
 export const setState = <A>(ref: StateRef<A>, next: A): void => {
-	MutableRef.set(ref, next);
+	// TODO
 };
 
 export const updateState = <A>(ref: StateRef<A>, f: (current: A) => A): void => {
-	MutableRef.update(ref, f);
+	// TODO
 };
 
-export const getAndSetState = <A>(ref: StateRef<A>, next: A): A => MutableRef.getAndSet(ref, next);
+export const getAndSetState = <A>(ref: StateRef<A>, next: A): A => {
+	// TODO
+};
 
 export const modifyState = <A, R>(ref: StateRef<A>, f: (current: A) => readonly [R, A]): R => {
-	const [result, next] = f(MutableRef.get(ref));
-	MutableRef.set(ref, next);
-	return result;
+	// TODO
 };

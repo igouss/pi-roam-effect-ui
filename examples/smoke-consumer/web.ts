@@ -25,18 +25,6 @@ export const smokeWeb = domainThingWeb(SmokeDoc, {
 	optimistic: "predict",
 });
 
-const formatDomainError = (error: DomainCommandFailure<TitleEmpty | NotesTooLong>): string => {
-	if (error._tag === "DomainRejected") {
-		const rej = error.rejection;
-		if (rej._tag === "TitleEmpty") return "Title cannot be empty.";
-		if (rej._tag === "NotesTooLong") {
-			return `Notes too long (${rej.actualLength} / ${rej.maxLength} characters).`;
-		}
-		return rej;
-	}
-	return error.message;
-};
-
 // ---------------------------------------------------------------------------
 // Settings View — explicit `draft` + `save` tagged unions, zero flag soup
 // ---------------------------------------------------------------------------
@@ -393,24 +381,5 @@ export const SmokeDocScreen = Html.component({
 });
 
 export default defineFacet((_host, self) => {
-	self.contribute(Translations, messages.translations);
-	registerThingPage(self, SmokeDoc, {
-		title: messages.message("kindTitle"),
-		icon: "bolt",
-		layer: smokeWeb.layer,
-		views: [
-			{
-				id: SmokeDocView,
-				title: messages.message("viewTitle"),
-				area: "main",
-				component: SmokeDocScreen,
-			},
-		],
-		settings: {
-			component: SmokeDocSettings,
-		},
-		status: {
-			component: SmokeDocStatus,
-		},
-	});
+	// TODO
 });

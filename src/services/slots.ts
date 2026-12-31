@@ -65,32 +65,20 @@ export const onPageSlotChange = <T extends SlotValue, Msg>(
 		readonly emitInitial?: boolean | undefined;
 	},
 ): Subscription.Subscription<Msg, PiSlots | AtomRegistry.AtomRegistry> => {
-	const part = options?.part ?? "";
-	return Subscription.make(options?.name ?? "pi.slot", [slot.name, part] as const, () =>
-		Stream.unwrap(
-			Effect.gen(function* () {
-				const slots = yield* PiSlots;
-				const registry = yield* AtomRegistry.AtomRegistry;
-				const binding = yield* slots.slotEffect(slot, part);
-				return atomToSubscriptionStream(registry, binding.atom, onValue, {
-					emitInitial: options?.emitInitial,
-				});
-			}),
-		),
-	);
+	// TODO
 };
 
 export class PiSlots extends Context.Service<PiSlots, PiSlotsService>()("igouss.effect-ui/PiSlots") {
 	static slot<T extends SlotValue>(slot: PageSlot<T>, part?: string): Effect.Effect<PageSlotAtom<T>, never, PiSlots> {
-		return Effect.flatMap(PiSlots, (slots) => slots.slotEffect(slot, part));
+		// TODO
 	}
 
 	static ready<T extends SlotValue>(slot: PageSlot<T>, part?: string): Effect.Effect<boolean, never, PiSlots> {
-		return Effect.flatMap(PiSlots, (slots) => slots.readyEffect(slot, part));
+		// TODO
 	}
 
 	static read<T extends SlotValue>(slot: PageSlot<T>, part?: string): Effect.Effect<T, never, PiSlots> {
-		return Effect.flatMap(PiSlots, (slots) => slots.readEffect(slot, part));
+		// TODO
 	}
 
 	static set<T extends SlotValue>(
@@ -98,11 +86,11 @@ export class PiSlots extends Context.Service<PiSlots, PiSlotsService>()("igouss.
 		next: T | ((before: T) => T),
 		part?: string,
 	): Effect.Effect<boolean, never, PiSlots> {
-		return Effect.flatMap(PiSlots, (slots) => slots.setEffect(slot, next, part));
+		// TODO
 	}
 
 	static remove<T extends SlotValue>(slot: PageSlot<T>, part?: string): Effect.Effect<void, never, PiSlots> {
-		return Effect.flatMap(PiSlots, (slots) => slots.removeEffect(slot, part));
+		// TODO
 	}
 
 	static readonly onSlotChange = onPageSlotChange;
@@ -117,11 +105,7 @@ export class SetPageSlot extends Command.Service<SetPageSlot>()("igouss.effect-u
 	},
 }) {
 	static forSlot<T extends SlotValue>(slot: PageSlot<T>, value: NoInfer<T>, part?: string) {
-		return SetPageSlot.make({
-			slot: slot as unknown as PageSlot<SlotValue>,
-			value,
-			...(part !== undefined ? { part } : {}),
-		});
+		// TODO
 	}
 
 	static readonly live = this.toLayer(
@@ -142,10 +126,7 @@ export class RemovePageSlot extends Command.Service<RemovePageSlot>()("igouss.ef
 	},
 }) {
 	static forSlot<T extends SlotValue>(slot: PageSlot<T>, part?: string) {
-		return RemovePageSlot.make({
-			slot: slot as unknown as PageSlot<SlotValue>,
-			...(part !== undefined ? { part } : {}),
-		});
+		// TODO
 	}
 
 	static readonly live = this.toLayer(
@@ -183,126 +164,12 @@ const SLOT_SHARED_DESCRIPTORS = new WeakMap<object, Map<string, PageSlotSharedDe
  * `PageSlot` and `part`, usable statically inside `Html.component({ reads })`.
  */
 export const pageSlotShared = <T extends SlotValue>(slot: PageSlot<T>, part = ""): PageSlotSharedDescriptor<T> => {
-	let byPart = SLOT_SHARED_DESCRIPTORS.get(slot);
-	if (byPart === undefined) {
-		byPart = new Map();
-		SLOT_SHARED_DESCRIPTORS.set(slot, byPart);
-	}
-	const existing = byPart.get(part);
-	if (existing !== undefined) {
-		return existing as unknown as PageSlotSharedDescriptor<T>;
-	}
-	const name = part === "" ? `pageSlot:${slot.name}` : `pageSlot:${slot.name}:${part}`;
-	const valueAtom = Atom.make<T>(slot.initial).pipe(Atom.keepAlive);
-	const readyAtom = Atom.make<boolean>(false).pipe(Atom.keepAlive);
-	const shared = UiAtom.share(valueAtom, { name });
-	const readyName: string = `${name}:ready`;
-	const readyShared = UiAtom.share(readyAtom, { name: readyName });
-	const descriptor: PageSlotSharedDescriptor<T> = {
-		name,
-		valueAtom,
-		readyAtom,
-		shared,
-		readyShared,
-	};
-	byPart.set(part, descriptor as unknown as PageSlotSharedDescriptor<SlotValue>);
-	return descriptor;
+	// TODO
 };
 
 interface ManagedSlotBinding<T extends SlotValue> {
 	readonly api: PageSlotAtom<T>;
 	readonly release: () => void;
-}
-
-function bindPageSlotAtom<T extends SlotValue>(
-	host: Context.Service.Shape<typeof PiHost>,
-	registry: AtomRegistry.AtomRegistry,
-	slot: PageSlot<T>,
-	part = "",
-): ManagedSlotBinding<T> {
-	const handle = slotOf(host, slot, part);
-	const descriptor = pageSlotShared(slot, part);
-	const { name, valueAtom, readyAtom } = descriptor;
-
-	const lifecycleRef = makeState<SlotAtomLifecycle>({ _tag: "Disposed" });
-
-	const syncFromHandle = (): void => {
-		if (getState(lifecycleRef)._tag !== "Active") return;
-		registry.set(valueAtom, handle.read());
-		registry.set(readyAtom, handle.ready());
-	};
-
-	const atom = Atom.writable<T, T | ((before: T) => T)>(
-		(get) => get(valueAtom),
-		(_ctx, next) => {
-			handle.set(next);
-			syncFromHandle();
-		},
-	).pipe(Atom.keepAlive);
-
-	const unsubscribeHandle = handle.subscribe(syncFromHandle);
-	const unmountValue = registry.mount(atom);
-	const unmountReady = registry.mount(readyAtom);
-
-	setState(lifecycleRef, {
-		_tag: "Active",
-		unsubscribeHandle,
-		unmountValue,
-		unmountReady,
-	});
-	registry.set(valueAtom, handle.read());
-	registry.set(readyAtom, handle.ready());
-
-	const shared = UiAtom.share(atom, { name });
-	const readyShared = descriptor.readyShared;
-
-	const release = (): void => {
-		const previous = modifyState(lifecycleRef, (state): readonly [SlotAtomLifecycle, SlotAtomLifecycle] => [
-			state,
-			{ _tag: "Disposed" },
-		]);
-		if (previous._tag !== "Active") return;
-		previous.unsubscribeHandle();
-		previous.unmountValue();
-		previous.unmountReady();
-	};
-
-	return {
-		api: {
-			slot,
-			part,
-			handle,
-			atom,
-			readyAtom,
-			shared,
-			readyShared,
-			ready: () => handle.ready(),
-			readyEffect: Effect.sync(() => handle.ready()),
-			read: () => handle.read(),
-			readEffect: Effect.sync(() => handle.read()),
-			set: (next) => {
-				const saved = handle.set(next);
-				syncFromHandle();
-				return saved;
-			},
-			remove: () => {
-				handle.remove();
-				syncFromHandle();
-			},
-			setEffect: (next) =>
-				Effect.sync(() => {
-					const saved = handle.set(next);
-					syncFromHandle();
-					return saved;
-				}),
-			removeEffect: () =>
-				Effect.sync(() => {
-					handle.remove();
-					syncFromHandle();
-				}),
-		},
-		release,
-	};
 }
 
 /**
@@ -312,13 +179,9 @@ export const makePageSlotAtom = <T extends SlotValue>(
 	slot: PageSlot<T>,
 	part = "",
 ): Effect.Effect<PageSlotAtom<T>, never, PiHost | AtomRegistry.AtomRegistry | Scope.Scope> =>
-	Effect.gen(function* () {
-		const host = yield* PiHost;
-		const registry = yield* AtomRegistry.AtomRegistry;
-		const binding = bindPageSlotAtom(host, registry, slot, part);
-		yield* Effect.addFinalizer(() => Effect.sync(binding.release));
-		return binding.api;
-	});
+	{
+	// TODO
+};
 
 type PiSlotsState =
 	| {
@@ -410,7 +273,9 @@ export const makePiSlots: Effect.Effect<PiSlotsService, never, PiHost | AtomRegi
 
 /** Provides `PiSlots` plus its declarative `SetPageSlot` and `RemovePageSlot` commands. */
 export const PiSlotsLayer = (service: PiSlotsService): Layer.Layer<PiSlots | SetPageSlot | RemovePageSlot> =>
-	Layer.provideMerge(Layer.mergeAll(SetPageSlot.live, RemovePageSlot.live), Layer.succeed(PiSlots, service));
+	{
+	// TODO
+};
 
 /** Live `Scope`-managed `PiSlots` layer over `PiHost` and `AtomRegistry`. */
 export const PiSlotsLive: Layer.Layer<

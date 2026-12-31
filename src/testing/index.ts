@@ -115,72 +115,7 @@ export interface TestPiLayerOptions {
 }
 
 export function makeTestPiLayer(options?: TestPiLayerOptions): TestPiLayerResult {
-	const testScope = Effect.runSync(Scope.make());
-	const atomRegistry = AtomRegistry.make();
-	const host = makeTestPiHost();
-	const chord = makeTestPiChord();
-	const links = makeTestPiLinks();
-	const slots = makeTestPiSlots(atomRegistry, testScope);
-	const i18n = makeTestPiI18n(options?.initialLanguage, { registry: atomRegistry, scope: testScope });
-	const route = makeTestPiRoute<unknown>(options?.initialRoute, atomRegistry, testScope);
-	const viewport = makeTestPiViewport(options?.initialNarrow, atomRegistry, testScope);
-	const paneVisibility = makeTestPiPaneVisibility(options?.initialPaneShown, atomRegistry, testScope);
-	const connection = makeTestPiConnection(options?.initialConnection ?? "connected", atomRegistry, testScope);
-	const theme = makeTestPiTheme(options?.initialThemeMode ?? "light", atomRegistry, testScope);
-	const logging = makeTestLogging({ scope: testScope });
-	const portals = createPortalRegistry();
-
-	const base = Layer.mergeAll(
-		PiHostLayer(host.host),
-		chord.layer,
-		links.layer,
-		slots.layer,
-		i18n.layer,
-		route.layer,
-		viewport.layer,
-		paneVisibility.layer,
-		connection.layer,
-		theme.layer,
-		logging.layer,
-		PortalRegistryLayer(portals),
-		Layer.succeed(AtomRegistry.AtomRegistry, atomRegistry),
-		Reactivity.layer,
-		Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler()),
-	);
-
-	const queryCacheLayer = Query.layer({ idleTimeToLive: "30 seconds" }).pipe(
-		Layer.provide(Layer.merge(PiQueryConnectivityLive, Reactivity.layer)),
-	);
-	const fullGraph: Layer.Layer<IslandServices> = Layer.provideMerge(
-		Layer.mergeAll(queryCacheLayer, StandardQueriesLayer, ExtraStandardQueriesLayer),
-		base,
-	);
-	const testContext = Effect.runSync(Layer.buildWithScope(fullGraph, testScope));
-	const queryCache = Context.get(testContext, Query.Cache);
-	const layer: Layer.Layer<IslandServices> = Layer.succeedContext(testContext);
-
-	return {
-		host,
-		chord,
-		links,
-		slots,
-		i18n,
-		route,
-		viewport,
-		paneVisibility,
-		connection,
-		theme,
-		logging,
-		portals,
-		atomRegistry,
-		queryCache,
-		layer,
-		dispose: () => {
-			portals.clear();
-			Effect.runFork(Scope.close(testScope, Exit.void));
-			atomRegistry.dispose();
-		},
-	};
+	// TODO
 }
 
 /** Helper to avoid unused warning in consumers importing `modifyState`. */

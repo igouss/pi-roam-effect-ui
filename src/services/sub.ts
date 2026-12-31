@@ -17,13 +17,7 @@ export function normalizeSubscriptionOptions(
 	defaultKey: string,
 	keyOrOptions?: string | SubscriptionStreamOptions,
 ): { readonly key: string; readonly emitInitial: boolean } {
-	if (typeof keyOrOptions === "string") {
-		return { key: keyOrOptions, emitInitial: true };
-	}
-	return {
-		key: keyOrOptions?.key ?? defaultKey,
-		emitInitial: keyOrOptions?.emitInitial ?? true,
-	};
+	// TODO
 }
 
 export function atomToSubscriptionStream<A, Msg>(
@@ -35,12 +29,7 @@ export function atomToSubscriptionStream<A, Msg>(
 		readonly equals?: ((a: A, b: A) => boolean) | undefined;
 	},
 ): Stream.Stream<Msg> {
-	const base =
-		options?.equals !== undefined
-			? AtomRegistry.toStream(registry, atom).pipe(Stream.changesWith(options.equals))
-			: AtomRegistry.toStream(registry, atom).pipe(Stream.changes);
-	const shaped = options?.emitInitial === false ? base.pipe(Stream.drop(1)) : base;
-	return shaped.pipe(Stream.map(map));
+	// TODO
 }
 
 export function makeServiceAtomSubscription<Service, A, Msg>(
@@ -50,15 +39,5 @@ export function makeServiceAtomSubscription<Service, A, Msg>(
 	keyOrOptions?: string | SubscriptionStreamOptions,
 	equals?: (a: A, b: A) => boolean,
 ): Subscription.Subscription<Msg, Service | AtomRegistry.AtomRegistry> {
-	const { key, emitInitial } = normalizeSubscriptionOptions(defaultKey, keyOrOptions);
-	return Subscription.make(
-		key,
-		Stream.unwrap(
-			Effect.gen(function* () {
-				const atom = yield* resolveAtom;
-				const registry = yield* AtomRegistry.AtomRegistry;
-				return atomToSubscriptionStream(registry, atom, map, { emitInitial, equals });
-			}),
-		),
-	);
+	// TODO
 }

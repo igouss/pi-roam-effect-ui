@@ -93,55 +93,6 @@ export interface CollabTextEditorOptions<DT extends AnyDomainThing = AnyDomainTh
 	readonly className?: string | undefined;
 }
 
-function isDomainThingTarget(target: CollabTextEditorOptions["target"]): target is AnyDomainThing {
-	return "texts" in target && "contract" in target;
-}
-
-function CollabTextEditorHost({
-	contract,
-	textMembers,
-	workspace,
-	thing,
-	readTick,
-	writeTick,
-	language,
-	label,
-	className,
-}: {
-	readonly contract: Parameters<typeof useHeld>[0];
-	readonly textMembers: TextMembers<string>;
-	readonly workspace: WorkspaceId;
-	readonly thing: ThingId;
-	readonly readTick: string;
-	readonly writeTick: string;
-	readonly language: "markdown" | "plain";
-	readonly label: string;
-	readonly className?: string | undefined;
-}) {
-	const hold = useHeld(contract, { workspace, thing } as never, []);
-	const errorText = useErrorText();
-	const can = hold.kind === "ready" ? (hold.held.can as Readonly<Record<string, unknown>>) : undefined;
-	const readGrant = can?.[readTick] as Parameters<typeof useCollabText>[1];
-	const writeGrant = can?.[writeTick] as Parameters<typeof useCollabText>[2];
-	const collab = useCollabText(textMembers, readGrant, writeGrant);
-
-	if (hold.kind === "failed") {
-		return createElement(ErrorLine, { text: hold.error });
-	}
-	if (collab.kind === "failed") {
-		return createElement(ErrorLine, { text: errorText(collab.error) });
-	}
-	if (collab.kind !== "open") {
-		return null;
-	}
-	return createElement(TextEditor, {
-		text: collab,
-		language,
-		label,
-		...(className !== undefined ? { className } : {}),
-	});
-}
-
 export const PiUi = {
 	WorkingMark: <Msg>(
 		h: Html.H<Msg>,

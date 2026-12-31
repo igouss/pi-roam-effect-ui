@@ -26,34 +26,10 @@ const THING_CODECS_CACHE = new WeakMap<object, CompiledThingCodecs>();
 export function getCommandCodecs(
 	cmdSpec: Pick<DomainCommandSpec, "argsSchema" | "outcomeSchema">,
 ): CompiledCommandCodecs {
-	const key = cmdSpec as unknown as object;
-	const cached = COMMAND_CODECS_CACHE.get(key);
-	if (cached !== undefined) return cached;
-	const argsCodec = cmdSpec.argsSchema as unknown as Schema.Codec<Record<string, unknown>, unknown>;
-	const outcomeCodec = cmdSpec.outcomeSchema as unknown as Schema.Codec<DomainCommandOutcome, unknown>;
-	const compiled: CompiledCommandCodecs = {
-		decodeArgs: Schema.decodeUnknownSync(argsCodec),
-		decodeOutcome: Schema.decodeUnknownSync(outcomeCodec),
-		encodeOutcome: Schema.encodeUnknownSync(outcomeCodec),
-	};
-	COMMAND_CODECS_CACHE.set(key, compiled);
-	return compiled;
+	// TODO
 }
 
 /** Returns memoized state guards and record/input codecs for a `DomainThing`. */
 export function getThingCodecs(domainThing: AnyDomainThing): CompiledThingCodecs {
-	const key = domainThing as unknown as object;
-	const cached = THING_CODECS_CACHE.get(key);
-	if (cached !== undefined) return cached;
-	const stateCodec = domainThing.aggregate.definition.state as Schema.Codec<unknown, unknown>;
-	const inputCodec = domainThing.inputSchema as unknown as Schema.Codec<unknown, unknown>;
-	const storedCodec = domainThing.storedRecordSchema as unknown as Schema.Codec<DomainStoredRecord, unknown>;
-	const compiled: CompiledThingCodecs = {
-		isAggregateState: Schema.is(stateCodec),
-		decodeInput: Schema.decodeUnknownSync(inputCodec),
-		decodeRecord: Schema.decodeUnknownSync(storedCodec),
-		encodeRecord: Schema.encodeUnknownSync(storedCodec),
-	};
-	THING_CODECS_CACHE.set(key, compiled);
-	return compiled;
+	// TODO
 }

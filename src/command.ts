@@ -73,42 +73,5 @@ export function defineChordCommand<
 	Error extends Schema.Top = typeof ChordCommandErrorSchema,
 	const G extends Command.GroupField<In> = never,
 >(options: DefineChordCommandOptions<Key, In, C, TTick, Success, Error, G>) {
-	const errorSchema = (options.error ?? ChordCommandErrorSchema) as Error;
-
-	class ChordCommand extends Command.Service<ChordCommand>()(options.name, {
-		args: options.args,
-		success: options.success,
-		error: errorSchema,
-		mode: options.mode,
-		group: options.group,
-		invalidates: options.invalidates,
-		optimistic: options.optimistic,
-		writes: options.writes,
-	} as never) {}
-
-	const layer = ChordCommand.toLayer(
-		Effect.gen(function* () {
-			const chord = yield* PiChord;
-			return (args: Command.ArgsOf<In>) => {
-				const called = chord.call<C, unknown, TTick>(options.contract, options.params(args), {
-					tick: options.tick,
-					linger: options.linger,
-					run: (ref, context) => options.run(ref, args, context),
-				});
-				if (options.mapError !== undefined) {
-					return called.pipe(Effect.mapError(options.mapError));
-				}
-				return called;
-			};
-		}) as never,
-	);
-
-	return Object.assign(ChordCommand, { layer }) as unknown as ChordCommandService<
-		ChordCommand,
-		Key,
-		In,
-		Success,
-		Error,
-		G
-	>;
+	// TODO
 }

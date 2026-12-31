@@ -49,15 +49,6 @@ const FILTER_OPTIONS: ReadonlyArray<{ readonly value: InspectorEntryFilter; read
 	{ value: "commands", label: "Commands" },
 ];
 
-const formatComponentName = (component: unknown): string => {
-	if (typeof component === "string") return component;
-	if (typeof component === "object" && component !== null && "name" in component) {
-		const name = (component as { readonly name?: unknown }).name;
-		if (typeof name === "string") return name;
-	}
-	return "";
-};
-
 export const InspectorScreen = Html.component({
 	name: "EffectUiInspectorScreen",
 	props: Schema.Struct({

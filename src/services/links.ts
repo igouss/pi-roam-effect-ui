@@ -64,15 +64,15 @@ export interface PiLinksService {
 
 export class PiLinks extends Context.Service<PiLinks, PiLinksService>()("igouss.effect-ui/PiLinks") {
 	static href(target: Target, to?: Destination): Effect.Effect<string, never, PiLinks> {
-		return Effect.flatMap(PiLinks, (links) => links.hrefEffect(target, to));
+		// TODO
 	}
 
 	static open(target: Target, to?: Destination): Effect.Effect<void, never, PiLinks> {
-		return Effect.flatMap(PiLinks, (links) => links.openEffect(target, to));
+		// TODO
 	}
 
 	static replace(target: Target, to?: Destination): Effect.Effect<void, never, PiLinks> {
-		return Effect.flatMap(PiLinks, (links) => links.replaceEffect(target, to));
+		// TODO
 	}
 }
 
@@ -83,7 +83,7 @@ export class OpenLink extends Command.Service<OpenLink>()("igouss.effect-ui/Open
 	},
 }) {
 	static to(target: Target, to?: Destination) {
-		return OpenLink.make({ target, ...(to !== undefined ? { to } : {}) });
+		// TODO
 	}
 
 	static readonly live = this.toLayer(
@@ -103,7 +103,7 @@ export class ReplaceLink extends Command.Service<ReplaceLink>()("igouss.effect-u
 	},
 }) {
 	static to(target: Target, to?: Destination) {
-		return ReplaceLink.make({ target, ...(to !== undefined ? { to } : {}) });
+		// TODO
 	}
 
 	static readonly live = this.toLayer(
@@ -121,38 +121,15 @@ export class ReplaceLink extends Command.Service<ReplaceLink>()("igouss.effect-u
  * so volatile React callbacks never trigger island remounts.
  */
 export const makePiLinksService = (getLinks: () => Links): PiLinksService => {
-	const open = (target: Target, to?: Destination): void => {
-		const links = getLinks();
-		if (to !== undefined) {
-			links.open(target, to);
-		} else {
-			links.open(target);
-		}
-	};
-	const replace = (target: Target, to?: Destination): void => {
-		const links = getLinks();
-		if (to !== undefined) {
-			links.replace(target, to);
-		} else {
-			links.replace(target);
-		}
-	};
-	const href = (target: Target, to?: Destination): string => {
-		const links = getLinks();
-		return to !== undefined ? links.href(target, to) : links.href(target);
-	};
-	return {
-		href,
-		hrefEffect: (target, to) => Effect.sync(() => href(target, to)),
-		open,
-		replace,
-		openEffect: (target, to) => Effect.sync(() => open(target, to)),
-		replaceEffect: (target, to) => Effect.sync(() => replace(target, to)),
-	};
+	// TODO
 };
 
 export const PiLinksLayer = (service: PiLinksService): Layer.Layer<PiLinks | OpenLink | ReplaceLink> =>
-	Layer.provideMerge(Layer.mergeAll(OpenLink.live, ReplaceLink.live), Layer.succeed(PiLinks, service));
+	{
+	// TODO
+};
 
 export const makePiLinksLayer = (getLinks: () => Links): Layer.Layer<PiLinks | OpenLink | ReplaceLink> =>
-	PiLinksLayer(makePiLinksService(getLinks));
+	{
+	// TODO
+};

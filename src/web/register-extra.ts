@@ -98,74 +98,7 @@ export function registerWorkspacePage(
 	kind: Parameters<typeof workspacePage>[1],
 	config: RegisterWorkspacePageConfig,
 ): void {
-	const icon = resolvePiIcon(config.icon);
-	// biome-ignore lint/suspicious/noExplicitAny: bridges optional make/views shapes to Pi Roam workspacePage
-	(workspacePage as any)(self, kind, {
-		title: config.title,
-		icon,
-		...(config.fixedLine !== undefined ? { fixedLine: config.fixedLine } : {}),
-		...(config.face !== undefined ? { face: config.face } : {}),
-		...(config.configuration !== undefined ? { configuration: config.configuration } : {}),
-		...(config.make !== undefined
-			? {
-					make: {
-						component: ((props: MakeProps<unknown>) =>
-							createElement(EffectIsland<Record<string, unknown>, MakeState<unknown>>, {
-								component: config.make!.component as AnyMountableEffectComponent,
-								props: {
-									workspace: props.workspace,
-									overrides: props.overrides,
-									prefill: props.prefill,
-									blocked: props.blocked,
-								},
-								extraLayer: config.layer,
-								islandKey: `workspace-make:${props.workspace}`,
-								onEmit: (state) => {
-									props.onState(state);
-								},
-								className: config.make!.className,
-							})) as FunctionComponent<MakeProps<unknown>>,
-					},
-				}
-			: {}),
-		...(config.views !== undefined
-			? {
-					views: config.views.map((view) => {
-						if (view.component === undefined) {
-							return { id: view.id };
-						}
-						const viewComponent = view.component;
-						const Wrapper: FunctionComponent<WorkspaceViewProps<Read<typeof Workspace>>> = (props) =>
-							createElement(EffectIsland, {
-								component: viewComponent as AnyMountableEffectComponent,
-								props: { workspace: props.workspace },
-								hydrate: {
-									contract: Workspace,
-									params: { workspace: props.workspace },
-									held: {
-										data: props.held.data,
-										can: props.held.can,
-										...(props.held.plain !== undefined ? { plain: props.held.plain } : {}),
-									},
-								},
-								extraLayer: config.layer,
-								islandKey: `workspace-page:${String(view.id)}:${props.workspace}`,
-								route: props.route as ViewRoute<unknown>,
-								className: view.className,
-							});
-						return {
-							id: view.id,
-							...(view.title !== undefined ? { title: view.title } : {}),
-							area: view.area ?? "main",
-							read: view.read ?? [],
-							...(view.route !== undefined ? { route: view.route } : {}),
-							...(view.nests !== undefined ? { nests: view.nests } : {}),
-							component: Wrapper,
-						};
-					}),
-				}
-			: {}),
-	});
+	// TODO
 }
 
 export interface RegisterPersonViewConfig {
@@ -185,28 +118,7 @@ export interface RegisterPersonViewConfig {
 
 /** Registers a Pi Roam `personView` backed by a pure Effect UI component. */
 export function registerPersonView(self: FacetSelf, config: RegisterPersonViewConfig): void {
-	const Wrapper: FunctionComponent<PersonViewProps<unknown>> = (props) =>
-		createElement(EffectIsland, {
-			component: config.component as AnyMountableEffectComponent,
-			props: {
-				workspace: props.workspace,
-				person: props.person,
-				located: props.located,
-			},
-			extraLayer: config.extraLayer,
-			islandKey: `person:${String(config.id)}:${props.workspace}:${props.person}`,
-			route: props.route as ViewRoute<unknown>,
-			className: config.className,
-		});
-	// biome-ignore lint/suspicious/noExplicitAny: bridges optional route shape to Pi Roam personView
-	(personView as any)(self, {
-		id: config.id,
-		title: config.title,
-		...(config.area !== undefined ? { area: config.area } : {}),
-		...(config.nests !== undefined ? { nests: config.nests } : {}),
-		...(config.route !== undefined ? { route: config.route } : {}),
-		component: Wrapper,
-	});
+	// TODO
 }
 
 export interface RegisterGroupViewConfig {
@@ -226,28 +138,7 @@ export interface RegisterGroupViewConfig {
 
 /** Registers a Pi Roam `groupView` backed by a pure Effect UI component. */
 export function registerGroupView(self: FacetSelf, config: RegisterGroupViewConfig): void {
-	const Wrapper: FunctionComponent<GroupViewProps<unknown>> = (props) =>
-		createElement(EffectIsland, {
-			component: config.component as AnyMountableEffectComponent,
-			props: {
-				workspace: props.workspace,
-				group: props.group,
-				located: props.located,
-			},
-			extraLayer: config.extraLayer,
-			islandKey: `group:${String(config.id)}:${props.workspace}:${props.group}`,
-			route: props.route as ViewRoute<unknown>,
-			className: config.className,
-		});
-	// biome-ignore lint/suspicious/noExplicitAny: bridges optional route shape to Pi Roam groupView
-	(groupView as any)(self, {
-		id: config.id,
-		title: config.title,
-		...(config.area !== undefined ? { area: config.area } : {}),
-		...(config.nests !== undefined ? { nests: config.nests } : {}),
-		...(config.route !== undefined ? { route: config.route } : {}),
-		component: Wrapper,
-	});
+	// TODO
 }
 
 export interface RegisterPiSettingEntry {
@@ -261,23 +152,7 @@ export interface RegisterPiSettingEntry {
 
 /** Contributes pure Effect UI row components to Pi Roam's `PiSettings` registry. */
 export function registerPiSettings(self: FacetSelf, entries: ReadonlyArray<RegisterPiSettingEntry>): void {
-	self.contribute(
-		PiSettings,
-		entries.map((entry) => ({
-			slot: entry.slot,
-			part: entry.part,
-			order: entry.order,
-			component: function PiSettingEffectWrapper() {
-				return createElement(EffectIsland, {
-					component: entry.component as AnyMountableEffectComponent,
-					props: {},
-					extraLayer: entry.extraLayer,
-					islandKey: `pi-setting:${entry.slot}:${entry.part}`,
-					className: entry.className,
-				});
-			},
-		})),
-	);
+	// TODO
 }
 
 /** Tagged action emitted by an Effect UI component registered via `registerRequestForm`. */
@@ -327,81 +202,7 @@ export function registerRequestForm<I, A>(
 	requestType: RequestType<I, A>,
 	config: RegisterRequestFormConfig<I, A>,
 ): void {
-	const icon = config.icon !== undefined ? resolvePiIcon(config.icon) : undefined;
-	const options = {
-		...(icon !== undefined ? { icon } : {}),
-		...(config.title !== undefined ? { title: config.title } : {}),
-		...(config.keepDraft !== undefined ? { keepDraft: config.keepDraft } : {}),
-	};
-	if (config.component === undefined) {
-		requestForm(self, requestType, undefined, options);
-		return;
-	}
-	const formComponent = config.component;
-	const Wrapper = (props: {
-		readonly request: RequestId;
-		readonly workspace: WorkspaceId;
-		readonly place: string;
-		readonly session?: string | undefined;
-		readonly openSheet: () => void;
-		readonly input: I;
-		readonly why: string;
-		readonly asker: string;
-		readonly mine: A | null | undefined;
-		readonly progress: { readonly answered: number; readonly declined: number; readonly of: number };
-		readonly compact: boolean;
-		readonly status: string;
-		readonly canAnswer: boolean;
-		readonly pending: boolean;
-		readonly failed: boolean;
-		readonly refreshing: boolean;
-		readonly draft: A | undefined;
-		readonly setDraft: (value: A) => void;
-		readonly answer: (value: A) => Promise<void>;
-		readonly decline: (why?: string) => Promise<void>;
-	}) =>
-		createElement(EffectIsland<Record<string, unknown>, RequestFormAction<A>>, {
-			component: formComponent as AnyMountableEffectComponent,
-			props: {
-				request: props.request,
-				workspace: props.workspace,
-				place: props.place,
-				session: props.session,
-				input: props.input,
-				why: props.why,
-				asker: props.asker,
-				mine: props.mine,
-				progress: props.progress,
-				compact: props.compact,
-				status: props.status,
-				canAnswer: props.canAnswer,
-				pending: props.pending,
-				failed: props.failed,
-				refreshing: props.refreshing,
-				draft: props.draft,
-			},
-			extraLayer: config.extraLayer,
-			islandKey: `request:${props.request}:${props.compact ? "compact" : "full"}`,
-			onEmit: (action) => {
-				switch (action._tag) {
-					case "SetDraft":
-						props.setDraft(action.value);
-						return;
-					case "Answer":
-						void props.answer(action.value);
-						return;
-					case "Decline":
-						void props.decline(action.why);
-						return;
-					case "OpenSheet":
-						props.openSheet();
-						return;
-				}
-			},
-			className: config.className,
-		});
-	// biome-ignore lint/suspicious/noExplicitAny: bridges Effect UI wrapper to typed requestForm overloads
-	(requestForm as any)(self, requestType, Wrapper, options);
+	// TODO
 }
 
 // ---------------------------------------------------------------------------
@@ -430,22 +231,7 @@ export interface RegisterCommandConfig<A = undefined> {
  * and optional `effect/Schema` -> Chord JSON Schema compilation.
  */
 export function registerCommand<A = undefined>(self: FacetSelf, config: RegisterCommandConfig<A>): Command<A> {
-	const icon = config.icon !== undefined ? resolvePiIcon(config.icon) : undefined;
-	const compiledArgs =
-		config.argsSchema !== undefined ? (toPiSchema(config.argsSchema) as unknown as PiSchema<A>) : config.args;
-	const built = {
-		id: config.id,
-		title: config.title,
-		...(config.searchTerms !== undefined ? { searchTerms: config.searchTerms } : {}),
-		...(config.priority !== undefined ? { priority: config.priority } : {}),
-		...(config.forQuery !== undefined ? { forQuery: config.forQuery } : {}),
-		...(icon !== undefined ? { icon } : {}),
-		...(config.keys !== undefined ? { keys: config.keys } : {}),
-		...(config.repeats !== undefined ? { repeats: config.repeats } : {}),
-		...(compiledArgs !== undefined ? { args: compiledArgs } : {}),
-	} as unknown as Command<A>;
-	command(self, built);
-	return built;
+	// TODO
 }
 
 /** Tagged action emitted by an Effect UI component registered via `registerModalRouteView`. */
@@ -465,24 +251,5 @@ export interface RegisterModalRouteViewConfig<R = undefined> {
  * directly to `props.close()`.
  */
 export function registerModalRouteView<R = undefined>(self: FacetSelf, config: RegisterModalRouteViewConfig<R>): void {
-	const Wrapper: FunctionComponent<ModalRouteProps<R>> = (props) =>
-		createElement(EffectIsland<Record<string, never>, ModalRouteAction>, {
-			component: config.component as AnyMountableEffectComponent,
-			props: {},
-			extraLayer: config.extraLayer,
-			islandKey: `modal:${String(config.id)}`,
-			route: props.route as ViewRoute<unknown>,
-			onEmit: (action) => {
-				if (action._tag === "Close") {
-					props.close();
-				}
-			},
-			className: config.className,
-		});
-	// biome-ignore lint/suspicious/noExplicitAny: bridges optional route shape to Pi Roam modalRouteView
-	(modalRouteView as any)(self, {
-		id: config.id,
-		...(config.route !== undefined ? { route: config.route } : {}),
-		component: Wrapper,
-	});
+	// TODO
 }

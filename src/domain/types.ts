@@ -247,11 +247,5 @@ export type DomainEventPayloadOf<
 
 /** Converts `ConfigureSmokeDoc` or `smoke_doc` -> `configure-smoke-doc` / `smoke-doc`. */
 export function toKebabCase(input: string): string {
-	return input
-		.replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1-$2")
-		.replace(/[_\s]+/g, "-")
-		.replace(/-+/g, "-")
-		.replace(/^-|-$/g, "")
-		.toLowerCase();
+	// TODO
 }

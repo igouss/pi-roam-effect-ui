@@ -39,12 +39,9 @@ export const onPiNarrowViewportChange = <Msg>(
 	onNarrow: (narrow: boolean) => Msg,
 	keyOrOptions?: string | SubscriptionStreamOptions,
 ): Subscription.Subscription<Msg, PiViewport | AtomRegistry.AtomRegistry> =>
-	makeServiceAtomSubscription(
-		"pi.viewport/narrow",
-		Effect.map(PiViewport, (v) => v.narrowAtom),
-		onNarrow,
-		keyOrOptions,
-	);
+	{
+	// TODO
+};
 
 export class PiViewport extends Context.Service<PiViewport, PiViewportService>()("igouss.effect-ui/PiViewport") {
 	static readonly isNarrow: Effect.Effect<boolean, never, PiViewport> = Effect.flatMap(
@@ -53,7 +50,7 @@ export class PiViewport extends Context.Service<PiViewport, PiViewportService>()
 	);
 
 	static setNarrow(narrow: boolean): Effect.Effect<void, never, PiViewport> {
-		return Effect.flatMap(PiViewport, (v) => v.setNarrowEffect(narrow));
+		// TODO
 	}
 
 	static readonly onNarrowChange = onPiNarrowViewportChange;
@@ -78,71 +75,21 @@ type ViewportLifecycle =
 export const makePiViewport = (
 	options?: PiViewportOptions,
 ): Effect.Effect<PiViewportService, never, AtomRegistry.AtomRegistry | Scope.Scope> =>
-	Effect.gen(function* () {
-		const registry = yield* AtomRegistry.AtomRegistry;
-		const matchMediaFn =
-			options?.matchMedia ??
-			(options?.initial === undefined && typeof globalThis.matchMedia === "function"
-				? globalThis.matchMedia.bind(globalThis)
-				: undefined);
-		const mediaQuery = matchMediaFn !== undefined ? matchMediaFn(options?.query ?? NARROW_VIEWPORT_QUERY) : undefined;
-		const initialNarrow = options?.initial ?? mediaQuery?.matches ?? false;
-
-		const narrowAtom = PiNarrowViewportAtom;
-		const narrowShared = PiNarrowViewportShared;
-		const unmount = registry.mount(narrowAtom);
-		registry.set(narrowAtom, initialNarrow);
-
-		const lifecycleRef = makeState<ViewportLifecycle>({ _tag: "Disposed" });
-
-		const publish = (next: boolean): void => {
-			if (getState(lifecycleRef)._tag !== "Active") return;
-			if (registry.get(narrowAtom) === next) return;
-			registry.set(narrowAtom, next);
-		};
-
-		const onMediaChange = (event: MediaQueryListEvent): void => {
-			publish(event.matches);
-		};
-
-		setState(lifecycleRef, {
-			_tag: "Active",
-			mediaQuery,
-			onMediaChange,
-			unmount,
-		});
-		mediaQuery?.addEventListener("change", onMediaChange);
-
-		yield* Effect.addFinalizer(() =>
-			Effect.sync(() => {
-				const previous = modifyState(lifecycleRef, (state): readonly [ViewportLifecycle, ViewportLifecycle] => [
-					state,
-					{ _tag: "Disposed" },
-				]);
-				if (previous._tag !== "Active") return;
-				previous.mediaQuery?.removeEventListener("change", previous.onMediaChange);
-				previous.unmount();
-			}),
-		);
-
-		const isNarrow = () => registry.get(narrowAtom);
-		return {
-			narrowAtom,
-			narrowShared,
-			isNarrow,
-			isNarrowEffect: Effect.sync(isNarrow),
-			setNarrow: publish,
-			setNarrowEffect: (next) => Effect.sync(() => publish(next)),
-		};
-	});
+	{
+	// TODO
+};
 
 /** Live `Scope`-managed `PiViewport` layer over `AtomRegistry`. */
 export const PiViewportLive = (
 	options?: PiViewportOptions,
-): Layer.Layer<PiViewport, never, AtomRegistry.AtomRegistry> => Layer.effect(PiViewport, makePiViewport(options));
+): Layer.Layer<PiViewport, never, AtomRegistry.AtomRegistry> => {
+	// TODO
+};
 
 export const PiViewportLayer = (service: PiViewportService): Layer.Layer<PiViewport> =>
-	Layer.succeed(PiViewport, service);
+	{
+	// TODO
+};
 
 export interface PiPaneVisibilityService {
 	readonly shownAtom: Atom.Atom<boolean>;
@@ -161,12 +108,9 @@ export const onPiPaneVisibilityChange = <Msg>(
 	onShown: (shown: boolean) => Msg,
 	keyOrOptions?: string | SubscriptionStreamOptions,
 ): Subscription.Subscription<Msg, PiPaneVisibility | AtomRegistry.AtomRegistry> =>
-	makeServiceAtomSubscription(
-		"pi.pane/shown",
-		Effect.map(PiPaneVisibility, (pane) => pane.shownAtom),
-		onShown,
-		keyOrOptions,
-	);
+	{
+	// TODO
+};
 
 export class PiPaneVisibility extends Context.Service<PiPaneVisibility, PiPaneVisibilityService>()(
 	"igouss.effect-ui/PiPaneVisibility",
@@ -177,7 +121,7 @@ export class PiPaneVisibility extends Context.Service<PiPaneVisibility, PiPaneVi
 	);
 
 	static setShown(shown: boolean): Effect.Effect<void, never, PiPaneVisibility> {
-		return Effect.flatMap(PiPaneVisibility, (pane) => pane.setShownEffect(shown));
+		// TODO
 	}
 
 	static readonly onShownChange = onPiPaneVisibilityChange;
@@ -191,48 +135,17 @@ type PaneVisibilityLifecycle =
 export const makePiPaneVisibility = (
 	initial = true,
 ): Effect.Effect<PiPaneVisibilityService, never, AtomRegistry.AtomRegistry | Scope.Scope> =>
-	Effect.gen(function* () {
-		const registry = yield* AtomRegistry.AtomRegistry;
-		const shownAtom = Atom.make<boolean>(initial).pipe(Atom.keepAlive);
-		const shownShared = UiAtom.share(shownAtom, { name: "pi.pane/shown", schema: Schema.Boolean });
-		const unmount = registry.mount(shownAtom);
-
-		const lifecycleRef = makeState<PaneVisibilityLifecycle>({
-			_tag: "Active",
-			unmount,
-		});
-
-		yield* Effect.addFinalizer(() =>
-			Effect.sync(() => {
-				const previous = modifyState(
-					lifecycleRef,
-					(state): readonly [PaneVisibilityLifecycle, PaneVisibilityLifecycle] => [state, { _tag: "Disposed" }],
-				);
-				if (previous._tag !== "Active") return;
-				previous.unmount();
-			}),
-		);
-
-		const setShown = (next: boolean): void => {
-			if (getState(lifecycleRef)._tag !== "Active") return;
-			if (registry.get(shownAtom) === next) return;
-			registry.set(shownAtom, next);
-		};
-
-		const isShown = () => registry.get(shownAtom);
-		return {
-			shownAtom,
-			shownShared,
-			isShown,
-			isShownEffect: Effect.sync(isShown),
-			setShown,
-			setShownEffect: (next) => Effect.sync(() => setShown(next)),
-		};
-	});
+	{
+	// TODO
+};
 
 /** Live `Scope`-managed `PiPaneVisibility` layer over `AtomRegistry`. */
 export const PiPaneVisibilityLive = (initial = true): Layer.Layer<PiPaneVisibility, never, AtomRegistry.AtomRegistry> =>
-	Layer.effect(PiPaneVisibility, makePiPaneVisibility(initial));
+	{
+	// TODO
+};
 
 export const PiPaneVisibilityLayer = (service: PiPaneVisibilityService): Layer.Layer<PiPaneVisibility> =>
-	Layer.succeed(PiPaneVisibility, service);
+	{
+	// TODO
+};

@@ -38,12 +38,7 @@ export function registerInterfaceHeading(
 	Interface: ThingInterface,
 	config: RegisterInterfaceHeadingConfig,
 ): void {
-	interfaceHeading(self, Interface, {
-		title: config.title,
-		icon: resolvePiIcon(config.icon),
-		...(config.sortKey !== undefined ? { sortKey: config.sortKey } : {}),
-		...(config.face !== undefined ? { face: config.face } : {}),
-	});
+	// TODO
 }
 
 export interface RegisterToolCardConfig extends Omit<ToolCard, "result" | "detail" | "callDetail" | "item"> {
@@ -57,59 +52,7 @@ export interface RegisterToolCardConfig extends Omit<ToolCard, "result" | "detai
 
 /** Registers a Pi Roam transcript `toolCard` using pure Effect UI components for rendered slots. */
 export function registerToolCard(self: FacetSelf, tool: string, config: RegisterToolCardConfig): void {
-	const { result, detail, callDetail, item, extraLayer, className, ...metadata } = config;
-	const card: ToolCard = {
-		...metadata,
-		...(result !== undefined
-			? {
-					result: ({ call, inline }: { readonly call: ToolCall; readonly inline: boolean }) =>
-						createElement(EffectIsland, {
-							component: result as AnyMountableEffectComponent,
-							props: { call, inline },
-							extraLayer,
-							islandKey: `tool-result:${tool}:${call.toolCall}:${inline ? "inline" : "block"}`,
-							className,
-						}),
-				}
-			: {}),
-		...(detail !== undefined
-			? {
-					detail: ({ call }: { readonly call: ToolCall }) =>
-						createElement(EffectIsland, {
-							component: detail as AnyMountableEffectComponent,
-							props: { call },
-							extraLayer,
-							islandKey: `tool-detail:${tool}:${call.toolCall}`,
-							className,
-						}),
-				}
-			: {}),
-		...(callDetail !== undefined
-			? {
-					callDetail: ({ call }: { readonly call: NestedCall }) =>
-						createElement(EffectIsland, {
-							component: callDetail as AnyMountableEffectComponent,
-							props: { call },
-							extraLayer,
-							islandKey: `tool-call-detail:${tool}:${call.toolCall}`,
-							className,
-						}),
-				}
-			: {}),
-		...(item !== undefined
-			? {
-					item: ({ call }: { readonly call: ItemCall }) =>
-						createElement(EffectIsland, {
-							component: item as AnyMountableEffectComponent,
-							props: { call },
-							extraLayer,
-							islandKey: `tool-item:${tool}:${call.name}:${call.session}`,
-							className,
-						}),
-				}
-			: {}),
-	};
-	toolCard(self, tool, card);
+	// TODO
 }
 
 /** Serialized props passed to an Effect UI transcript `entryRenderer` island. */
@@ -132,20 +75,7 @@ export function registerEntryRenderer<D extends JsonValue>(
 	entry: Entry<D>,
 	config: RegisterEntryRendererConfig<D>,
 ): void {
-	const Wrapper: FunctionComponent<EntryRendererProps<D>> = (props) =>
-		createElement(EffectIsland, {
-			component: config.component as AnyMountableEffectComponent,
-			props: {
-				entry: props.entry,
-				committed: props.committed,
-				session: props.session,
-				conversation: props.conversation,
-			},
-			extraLayer: config.extraLayer,
-			islandKey: `entry:${entry.kind}:${props.session}:${props.conversation}:${props.committed?.id ?? "queued"}`,
-			className: config.className,
-		});
-	entryRenderer(self, entry, Wrapper);
+	// TODO
 }
 
 /** Serialized props passed to a session header or side-pane Effect UI island. */
@@ -163,22 +93,7 @@ export interface RegisterSessionHeaderPartConfig {
 
 /** Contributes a pure Effect UI header item to Pi Roam's `SessionParts` registry. */
 export function registerSessionHeaderPart(self: FacetSelf, config: RegisterSessionHeaderPartConfig): void {
-	const partEntry: SessionPart = {
-		slot: "header",
-		part: config.part,
-		component: (props) =>
-			createElement(EffectIsland, {
-				component: config.component as AnyMountableEffectComponent,
-				props: {
-					session: props.session,
-					conversation: props.conversation,
-				},
-				extraLayer: config.extraLayer,
-				islandKey: `session-header:${config.part}:${props.session}:${props.conversation}`,
-				className: config.className,
-			}),
-	};
-	self.contribute(SessionParts, [partEntry]);
+	// TODO
 }
 
 export interface RegisterSessionSidePartConfig<V = undefined> {
@@ -202,35 +117,5 @@ export function registerSessionSidePart<V = undefined>(
 	self: FacetSelf,
 	config: RegisterSessionSidePartConfig<V>,
 ): void {
-	const icon = resolvePiIcon(config.icon);
-	const Wrapper = (props: {
-		readonly session: SessionId;
-		readonly conversation: string;
-		readonly route: ViewRoute<V>;
-	}) =>
-		createElement(EffectIsland, {
-			component: config.component as AnyMountableEffectComponent,
-			props: {
-				session: props.session,
-				conversation: props.conversation,
-			},
-			route: props.route as ViewRoute<unknown>,
-			extraLayer: config.extraLayer,
-			islandKey: `session-side:${config.token.part}:${props.session}:${props.conversation}`,
-			className: config.className,
-		});
-
-	const built = sidePart({
-		token: config.token,
-		title: config.title,
-		icon,
-		...(config.route !== undefined ? { route: config.route } : {}),
-		...(config.placement !== undefined ? { placement: config.placement } : {}),
-		...(config.opens !== undefined ? { opens: config.opens } : {}),
-		...(config.tabs !== undefined ? { tabs: config.tabs } : {}),
-		...(config.tabTitle !== undefined ? { tabTitle: config.tabTitle } : {}),
-		...(config.keepMounted !== undefined ? { keepMounted: config.keepMounted } : {}),
-		component: Wrapper as never,
-	} as unknown as Parameters<typeof sidePart>[0]);
-	self.contribute(SessionParts, [built]);
+	// TODO
 }

@@ -52,12 +52,9 @@ export const onPiThemeChange = <Msg>(
 	onTheme: (theme: Theme) => Msg,
 	keyOrOptions?: string | SubscriptionStreamOptions,
 ): Subscription.Subscription<Msg, PiTheme | AtomRegistry.AtomRegistry> =>
-	makeServiceAtomSubscription(
-		"pi.theme/active",
-		Effect.map(PiTheme, (t) => t.themeAtom),
-		onTheme,
-		keyOrOptions,
-	);
+	{
+	// TODO
+};
 
 export class PiTheme extends Context.Service<PiTheme, PiThemeService>()("igouss.effect-ui/PiTheme") {
 	static readonly theme: Effect.Effect<Theme, never, PiTheme> = Effect.flatMap(PiTheme, (t) => t.themeEffect);
@@ -68,7 +65,7 @@ export class PiTheme extends Context.Service<PiTheme, PiThemeService>()("igouss.
 	);
 
 	static setMode(mode: Theme["mode"]): Effect.Effect<void, never, PiTheme> {
-		return Effect.flatMap(PiTheme, (t) => t.setModeEffect(mode));
+		// TODO
 	}
 
 	static readonly onThemeChange = onPiThemeChange;
@@ -81,7 +78,7 @@ export class SetThemeMode extends Command.Service<SetThemeMode>()("igouss.effect
 	},
 }) {
 	static to(mode: Theme["mode"]) {
-		return SetThemeMode.make({ mode });
+		// TODO
 	}
 
 	static readonly live = this.toLayer(
@@ -116,125 +113,9 @@ type PiThemeLifecycle =
 export const makePiTheme = (
 	options?: PiThemeOptions,
 ): Effect.Effect<PiThemeService, never, PiHost | AtomRegistry.AtomRegistry | Scope.Scope> =>
-	Effect.gen(function* () {
-		const host = yield* PiHost;
-		const registry = yield* AtomRegistry.AtomRegistry;
-		const tierScope = yield* Effect.scope;
-		const matchMediaFn =
-			options?.matchMedia ??
-			(options?.initialMode === undefined && typeof globalThis.matchMedia === "function"
-				? globalThis.matchMedia.bind(globalThis)
-				: undefined);
-		const mediaQuery = matchMediaFn !== undefined ? matchMediaFn(DARK_SCHEME_QUERY) : undefined;
-		const initialMode: Theme["mode"] = options?.initialMode ?? (mediaQuery?.matches ? "dark" : "light");
-
-		const unmount = registry.mount(PiThemeAtom);
-		registry.set(PiThemeAtom, FALLBACK_THEMES[initialMode]);
-		const lifecycleRef = makeState<PiThemeLifecycle>({
-			_tag: "Active",
-			desiredMode: initialMode,
-			follower: undefined,
-		});
-
-		const applyMode = (nextMode: Theme["mode"]): void => {
-			const follower = modifyState(
-				lifecycleRef,
-				(state): readonly [ThemeFollower | undefined | "disposed", PiThemeLifecycle] => {
-					if (state._tag !== "Active") return ["disposed", state];
-					return [state.follower, { ...state, desiredMode: nextMode }];
-				},
-			);
-			if (follower === "disposed") return;
-			if (follower !== undefined) {
-				follower.setMode(nextMode);
-			} else {
-				registry.set(PiThemeAtom, FALLBACK_THEMES[nextMode]);
-			}
-		};
-
-		const onMediaChange = (event: MediaQueryListEvent): void => {
-			applyMode(event.matches ? "dark" : "light");
-		};
-		yield* Effect.acquireRelease(
-			Effect.sync(() => {
-				mediaQuery?.addEventListener("change", onMediaChange);
-			}),
-			() =>
-				Effect.sync(() => {
-					mediaQuery?.removeEventListener("change", onMediaChange);
-				}),
-		);
-
-		yield* Effect.addFinalizer(() =>
-			Effect.sync(() => {
-				const prev = modifyState(lifecycleRef, (state): readonly [PiThemeLifecycle, PiThemeLifecycle] => [
-					state,
-					{ _tag: "Disposed" },
-				]);
-				if (prev._tag !== "Active") return;
-				prev.follower?.stop();
-				unmount();
-			}),
-		);
-
-		if (typeof (host as { readonly usableRegistry?: unknown }).usableRegistry === "function") {
-			yield* Effect.tryPromise({
-				try: (signal) =>
-					followActiveTheme(
-						host,
-						initialMode,
-						(next) => {
-							if (getState(lifecycleRef)._tag === "Active") {
-								registry.set(PiThemeAtom, next);
-							}
-						},
-						withAbortSignal(signal, BACKGROUND_CONTEXT),
-					),
-				catch: () => undefined,
-			}).pipe(
-				Effect.flatMap((follower) =>
-					Effect.gen(function* () {
-						if (follower === undefined) return;
-						const desired = modifyState(
-							lifecycleRef,
-							(state): readonly [Theme["mode"] | undefined, PiThemeLifecycle] =>
-								state._tag === "Active" ? [state.desiredMode, { ...state, follower }] : [undefined, state],
-						);
-						if (desired === undefined) {
-							follower.stop();
-							return;
-						}
-						if (desired !== initialMode) {
-							follower.setMode(desired);
-						}
-						yield* Scope.addFinalizer(
-							tierScope,
-							Effect.sync(() => follower.stop()),
-						);
-					}),
-				),
-				Effect.catch(() => Effect.void),
-				Effect.forkScoped,
-			);
-		}
-
-		const getTheme = () => registry.get(PiThemeAtom);
-		const getMode = () => registry.get(PiThemeAtom).mode;
-		const getVariables = () => themeVariables(registry.get(PiThemeAtom));
-
-		return {
-			themeAtom: PiThemeAtom,
-			themeShared: PiThemeShared,
-			theme: getTheme,
-			themeEffect: Effect.sync(getTheme),
-			mode: getMode,
-			modeEffect: Effect.sync(getMode),
-			variables: getVariables,
-			variablesEffect: Effect.sync(getVariables),
-			setMode: applyMode,
-			setModeEffect: (nextMode) => Effect.sync(() => applyMode(nextMode)),
-		};
-	});
+	{
+	// TODO
+};
 
 /** Controllable `Scope`-managed static `PiThemeService` for tests and headless environments. */
 export const makeStaticPiTheme = (
@@ -244,52 +125,20 @@ export const makeStaticPiTheme = (
 	never,
 	AtomRegistry.AtomRegistry | Scope.Scope
 > =>
-	Effect.gen(function* () {
-		const registry = yield* AtomRegistry.AtomRegistry;
-		const unmount = registry.mount(PiThemeAtom);
-		registry.set(PiThemeAtom, FALLBACK_THEMES[initialMode]);
-		const activeRef = makeState(true);
-
-		yield* Effect.addFinalizer(() =>
-			Effect.sync(() => {
-				if (!modifyState(activeRef, (open) => [open, false])) return;
-				unmount();
-			}),
-		);
-
-		const setMode = (nextMode: Theme["mode"]): void => {
-			if (!getState(activeRef)) return;
-			registry.set(PiThemeAtom, FALLBACK_THEMES[nextMode]);
-		};
-
-		const getTheme = () => registry.get(PiThemeAtom);
-		const getMode = () => registry.get(PiThemeAtom).mode;
-		const getVariables = () => themeVariables(registry.get(PiThemeAtom));
-
-		return {
-			themeAtom: PiThemeAtom,
-			themeShared: PiThemeShared,
-			theme: getTheme,
-			themeEffect: Effect.sync(getTheme),
-			mode: getMode,
-			modeEffect: Effect.sync(getMode),
-			variables: getVariables,
-			variablesEffect: Effect.sync(getVariables),
-			setMode,
-			setModeEffect: (nextMode) => Effect.sync(() => setMode(nextMode)),
-			setTheme: (nextTheme) => {
-				if (!getState(activeRef)) return;
-				registry.set(PiThemeAtom, nextTheme);
-			},
-		};
-	});
+	{
+	// TODO
+};
 
 /** Provides `PiTheme` plus its declarative `SetThemeMode` command. */
 export const PiThemeLayer = (service: PiThemeService): Layer.Layer<PiTheme | SetThemeMode> =>
-	Layer.provideMerge(SetThemeMode.live, Layer.succeed(PiTheme, service));
+	{
+	// TODO
+};
 
 /** Live `Scope`-managed `PiTheme` layer over `PiHost` and `AtomRegistry`. */
 export const PiThemeLive = (
 	options?: PiThemeOptions,
 ): Layer.Layer<PiTheme | SetThemeMode, never, PiHost | AtomRegistry.AtomRegistry> =>
-	Layer.provideMerge(SetThemeMode.live, Layer.effect(PiTheme, makePiTheme(options)));
+	{
+	// TODO
+};

@@ -70,7 +70,9 @@ export type DomainCommandFailure<TRejection = unknown> = [TRejection] extends [n
 export const isDomainCommandRejected = (
 	error: unknown,
 ): error is DomainCommandRejected<Record<string, unknown> & { readonly _tag: string }> =>
-	typeof error === "object" && error !== null && (error as { readonly _tag?: unknown })._tag === "DomainRejected";
+	{
+	// TODO
+};
 
 export interface DomainViewSnapshot<TData, TTick extends string = string> {
 	readonly data: TData;
@@ -221,208 +223,9 @@ interface BuiltQueryEntry {
 	readonly layer: Layer.Layer<unknown, never, PiChord>;
 }
 
-function makeDomainQuery(domainThing: DomainThing, viewSpec: DomainViewSpec): BuiltQueryEntry {
-	const dataSchema = viewSpec.stateSchema as Query.Service.NoServices;
-	const snapshotSchema = Schema.Struct({
-		data: dataSchema,
-		can: Schema.Record(Schema.String, Schema.Boolean),
-	});
-	const serviceName = `${domainThing.plugin.name}/${domainThing.name}/view/${viewSpec.key}`;
-
-	class DomainViewQuery extends Query.StreamService<DomainViewQuery>()(serviceName, {
-		args: {
-			workspace: Schema.String,
-			thing: Schema.String,
-		},
-		success: snapshotSchema,
-		error: ChordQueryErrorSchema,
-		idleTimeToLive: "30 seconds",
-	} as never) {}
-
-	const layer = DomainViewQuery.toLayer(
-		Effect.gen(function* () {
-			const chord = yield* PiChord;
-			return (args: { readonly workspace: string; readonly thing: string }) =>
-				chord
-					.watch(
-						domainThing.contract,
-						{
-							workspace: args.workspace as WorkspaceId,
-							thing: args.thing as ThingId,
-						} as never,
-						[viewSpec.key],
-						{ ticks: domainThing.tickNames },
-					)
-					.pipe(
-						Stream.map((snap) => ({
-							data: (snap.data as Record<string, unknown>)[viewSpec.key] ?? viewSpec.initialState,
-							can: snap.can,
-						})),
-					);
-		}) as never,
-	);
-
-	return {
-		service: DomainViewQuery as unknown as BuiltQueryEntry["service"],
-		layer: layer as unknown as Layer.Layer<unknown, never, PiChord>,
-	};
-}
-
 type RawOptimisticCommandSpec =
 	| "predict"
 	| Readonly<Record<string, (current: unknown, args: Record<string, unknown>) => unknown>>;
-
-function makeDomainCommand(
-	domainThing: DomainThing,
-	cmdSpec: DomainCommandSpec,
-	queriesByKey: ReadonlyMap<string, BuiltQueryEntry>,
-	options?: {
-		readonly mode?: Command.Mode | undefined;
-		readonly optimistic?: RawOptimisticCommandSpec | undefined;
-		readonly predictState?: ((viewData: unknown, viewKey: string) => unknown) | undefined;
-	},
-) {
-	const argsSchema = Schema.Struct({
-		workspace: Schema.String,
-		thing: Schema.String,
-		...cmdSpec.argsFields,
-	});
-	const successSchema = Schema.Struct({
-		version: Schema.Int,
-		reply: cmdSpec.replySchema,
-	});
-	const rejectedFailureSchema = Schema.TaggedStruct("DomainRejected", {
-		command: Schema.String,
-		rejection:
-			cmdSpec.rejectionSchemas.length === 0
-				? Schema.Never
-				: cmdSpec.rejectionSchemas.length === 1
-					? cmdSpec.rejectionSchemas[0]!
-					: Schema.Union(cmdSpec.rejectionSchemas as [Schema.Top, ...Schema.Top[]]),
-	});
-	const failureSchema =
-		cmdSpec.rejectionSchemas.length === 0
-			? ChordCommandErrorSchema
-			: Schema.Union([rejectedFailureSchema, ChordCommandErrorSchema]);
-	const serviceName = `${domainThing.plugin.name}/${domainThing.name}/cmd/${cmdSpec.tag}`;
-	const mode: Command.Mode = options?.mode ?? "queue";
-	const optimisticSpec = options?.optimistic;
-	const predictStateFn = options?.predictState;
-
-	class DomainCmd extends Command.Service<DomainCmd>()(serviceName, {
-		args: argsSchema,
-		success: successSchema,
-		error: failureSchema,
-		mode,
-		...(mode !== "concurrent" ? { group: ["workspace", "thing"] as const } : {}),
-		...(optimisticSpec !== undefined
-			? {
-					optimistic: (fullArgs: Record<string, unknown>) => {
-						const patches: Array<Query.Patch> = [];
-						const workspace = String(fullArgs.workspace);
-						const thing = String(fullArgs.thing);
-						if (optimisticSpec === "predict") {
-							const { workspace: _ws, thing: _th, ...cmdArgs } = fullArgs;
-							for (const [viewKey, qEntry] of queriesByKey) {
-								patches.push(
-									qEntry.service.patch({ workspace, thing }, (snap: unknown) => {
-										const current = snap as DomainViewSnapshot<unknown>;
-										return {
-											...current,
-											data: predictDomainViewState(
-												domainThing,
-												viewKey,
-												current.data,
-												thing,
-												cmdSpec.tag,
-												cmdArgs,
-												{
-													predictState: predictStateFn,
-												},
-											),
-										};
-									}) as unknown as Query.Patch,
-								);
-							}
-							return patches;
-						}
-						for (const [viewKey, patchFn] of Object.entries(optimisticSpec)) {
-							if (typeof patchFn !== "function") continue;
-							const qEntry = queriesByKey.get(viewKey);
-							if (qEntry === undefined) continue;
-							patches.push(
-								qEntry.service.patch({ workspace, thing }, (snap: unknown) => {
-									const current = snap as DomainViewSnapshot<unknown>;
-									return {
-										...current,
-										data: patchFn(current.data, fullArgs),
-									};
-								}) as unknown as Query.Patch,
-							);
-						}
-						return patches;
-					},
-				}
-			: {}),
-	} as never) {}
-
-	const { decodeOutcome } = getCommandCodecs(cmdSpec);
-	const layer = DomainCmd.toLayer(
-		Effect.gen(function* () {
-			const chord = yield* PiChord;
-			return (fullArgs: Record<string, unknown>) => {
-				const { workspace, thing, ...cmdArgs } = fullArgs;
-				return chord
-					.call(
-						domainThing.contract,
-						{
-							workspace: workspace as WorkspaceId,
-							thing: thing as ThingId,
-						} as never,
-						{
-							tick: cmdSpec.tick as never,
-							run: async (ref, ctx) => {
-								const fn = (ref as Record<string, unknown>)[cmdSpec.methodName] as
-									| ((a: unknown, c: typeof ctx) => Promise<unknown>)
-									| undefined;
-								if (fn === undefined) {
-									throw new Error(`Method "${cmdSpec.methodName}" not granted on "${cmdSpec.tick}".`);
-								}
-								return await fn(cmdArgs, ctx);
-							},
-						},
-					)
-					.pipe(
-						Effect.mapError((err) => err as DomainCommandFailure),
-						Effect.flatMap((rawOutcome) => {
-							const decoded = decodeOutcome(rawOutcome);
-							if (decoded._tag === "Rejected") {
-								return Effect.fail({
-									_tag: "DomainRejected" as const,
-									command: cmdSpec.tag,
-									rejection: decoded.rejection,
-								});
-							}
-							return Effect.succeed({
-								version: decoded.version,
-								reply: decoded.reply,
-							});
-						}),
-						Effect.catchDefect((defect) =>
-							Effect.fail(
-								classifyChordError(defect, {
-									contract: domainThing.name,
-									forCommand: true,
-								}) as DomainCommandFailure,
-							),
-						),
-					);
-			};
-		}) as never,
-	);
-
-	return { service: DomainCmd, layer };
-}
 
 // Memoize canonical `Query.StreamService` entries and default web clients per
 // `DomainThing` instance so repeated `domainThingWeb(MyThing)` calls across
@@ -430,17 +233,6 @@ function makeDomainCommand(
 const CANONICAL_QUERIES = new WeakMap<AnyDomainThing, ReadonlyMap<string, BuiltQueryEntry>>();
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous client cache keyed by DomainThing identity
 const DEFAULT_WEB_CLIENTS = new WeakMap<AnyDomainThing, DomainThingWebClient<any, any, any, any, any, any>>();
-
-function getCanonicalQueries(domainThing: AnyDomainThing): ReadonlyMap<string, BuiltQueryEntry> {
-	const existing = CANONICAL_QUERIES.get(domainThing);
-	if (existing !== undefined) return existing;
-	const created = new Map<string, BuiltQueryEntry>();
-	for (const [viewKey, viewSpec] of Object.entries(domainThing.views)) {
-		created.set(viewKey, makeDomainQuery(domainThing, viewSpec as DomainViewSpec));
-	}
-	CANONICAL_QUERIES.set(domainThing, created);
-	return created;
-}
 
 /**
  * Derives fully typed Effect UI `Query.StreamService`s, `Command.Service`s,
@@ -463,88 +255,5 @@ export function domainThingWeb<
 	domainThing: DomainThing<Agg, Views, TTick, InputSchema, IdField, TTexts, TEvents>,
 	options?: DomainThingWebOptions<Agg, Views, IdField>,
 ): DomainThingWebClient<Agg, Views, TTick, IdField, TEvents, TTexts> {
-	if (options === undefined) {
-		const cached = DEFAULT_WEB_CLIENTS.get(domainThing as AnyDomainThing);
-		if (cached !== undefined) {
-			return cached as DomainThingWebClient<Agg, Views, TTick, IdField, TEvents, TTexts>;
-		}
-	}
-
-	const queries: Record<string, unknown> = {};
-	const commands: Record<string, unknown> = {};
-	const subscriptions: Record<string, unknown> = {};
-	const queriesByKey = getCanonicalQueries(domainThing as AnyDomainThing);
-	const layers: Array<Layer.Layer<unknown, never, PiChord>> = [];
-
-	for (const [viewKey, built] of queriesByKey) {
-		queries[viewKey] = built.service;
-		layers.push(built.layer);
-	}
-
-	const rawOptimistic = options?.optimistic;
-	const rawPredictState = options?.predictState as ((viewData: unknown, viewKey: string) => unknown) | undefined;
-
-	for (const [cmdTag, cmdSpec] of Object.entries(domainThing.commands)) {
-		const cmdOptimistic: RawOptimisticCommandSpec | undefined =
-			rawOptimistic === "predict"
-				? "predict"
-				: (rawOptimistic as Readonly<Record<string, RawOptimisticCommandSpec | undefined>> | undefined)?.[cmdTag];
-		const built = makeDomainCommand(domainThing as unknown as DomainThing, cmdSpec, queriesByKey, {
-			mode: options?.mode,
-			optimistic: cmdOptimistic,
-			predictState: rawPredictState,
-		});
-		commands[cmdTag] = built.service;
-		layers.push(built.layer as unknown as Layer.Layer<unknown, never, PiChord>);
-	}
-
-	for (const [eventName, rawSpec] of Object.entries(domainThing.events ?? {})) {
-		const spec = rawSpec as DomainEventSpec<Schema.Top, TTick>;
-		const eventCodec = spec.schema as unknown as Schema.Codec<unknown, unknown>;
-		subscriptions[eventName] = (
-			args: { readonly workspace: string; readonly thing: string },
-			onEvent: (payload: unknown) => unknown,
-			subOptions?: { readonly onError?: ((error: ChordQueryError) => unknown) | undefined },
-		) =>
-			defineChordSubscription({
-				name: `${domainThing.plugin.name}/${domainThing.name}/event/${eventName}`,
-				contract: domainThing.contract,
-				event: eventName,
-				tick: (spec.tick ?? domainThing.readTick) as never,
-				params: ([workspace, thing]: readonly [string, string]) =>
-					({
-						workspace: workspace as WorkspaceId,
-						thing: thing as ThingId,
-					}) as never,
-				schema: eventCodec,
-				onEvent: (payload) => onEvent(payload),
-				...(subOptions?.onError !== undefined ? { onError: (err) => subOptions.onError?.(err) } : {}),
-			})([args.workspace, args.thing] as const);
-	}
-
-	const textsBundle = buildDomainThingTexts(domainThing as AnyDomainThing, {
-		mode: options?.mode,
-		hasOptimistic: rawOptimistic !== undefined,
-	});
-	layers.push(...textsBundle.layers);
-
-	const merged =
-		layers.length === 0
-			? Layer.empty
-			: Layer.mergeAll(
-					...(layers as [Layer.Layer<unknown, never, PiChord>, ...Layer.Layer<unknown, never, PiChord>[]]),
-				);
-
-	const client: DomainThingWebClient<Agg, Views, TTick, IdField, TEvents, TTexts> = {
-		queries: queries as DomainThingQueriesMap<Views, TTick>,
-		commands: commands as DomainThingCommandsMap<Agg, IdField>,
-		subscriptions: subscriptions as DomainThingSubscriptionsMap<TEvents>,
-		texts: textsBundle.texts as unknown as DomainThingTextsMap<TTexts, TTick>,
-		layer: merged as unknown as Layer.Layer<DomainThingProvidedServices<Agg, Views, IdField, TTexts>, never, PiChord>,
-	};
-
-	if (options === undefined) {
-		DEFAULT_WEB_CLIENTS.set(domainThing as AnyDomainThing, client);
-	}
-	return client;
+	// TODO
 }

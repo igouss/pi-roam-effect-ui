@@ -57,14 +57,14 @@ export class PiServer extends Context.Service<PiServer, PiServerService>()("igou
 	static oneThing<C extends Contract, I, F>(
 		Kind: ThingKind<C, I, F>,
 	): Effect.Effect<IdOf<ThingKind<C, I, F>>, ChordCommandError, PiServer> {
-		return Effect.flatMap(PiServer, (server) => server.oneThing(Kind));
+		// TODO
 	}
 
 	static raiseRequest<I>(
 		type: RequestType<I>,
 		args: Parameters<typeof raiseAsServer<I>>[2] & { readonly input: NoInfer<I> & JsonValue },
 	): Effect.Effect<RaisedRequest, ChordCommandError, PiServer> {
-		return Effect.flatMap(PiServer, (server) => server.raiseRequest(type, args));
+		// TODO
 	}
 }
 
@@ -79,106 +79,26 @@ export class PiServerMiddleware extends RpcMiddleware.Service<
 
 /** Builds a `PiServerService` backed by a local object's `self.get(...)` holds (cached per attempt). */
 export function makePiServerFromSelf(self: Pick<Self<PiRoamPrincipal>, "get">): PiServerService {
-	const things = self.get(Things, {});
-	const oneThings = new Map<string, Reference<typeof OneThing>>();
-
-	return {
-		oneThing: <C extends Contract, I, F>(
-			Kind: ThingKind<C, I, F>,
-		): Effect.Effect<IdOf<ThingKind<C, I, F>>, ChordCommandError> =>
-			Effect.gen(function* () {
-				const baseCtx = yield* resolveAmbientChordCtx;
-				let oneRef = oneThings.get(Kind.name);
-				if (oneRef === undefined) {
-					oneRef = self.get(OneThing, { kind: Kind.name });
-					oneThings.set(Kind.name, oneRef);
-				}
-				const ref = oneRef;
-				return yield* Effect.tryPromise({
-					try: async (signal) => {
-						const callCtx = withAbortSignal(signal, baseCtx);
-						const id = await until(ref.thing, (value) => value !== "", callCtx);
-						return id as IdOf<ThingKind<C, I, F>>;
-					},
-					catch: (error) => classifyChordError(error, { contract: Kind.name, forCommand: true }),
-				});
-			}),
-		raiseRequest: <I>(
-			type: RequestType<I>,
-			args: Parameters<typeof raiseAsServer<I>>[2] & { readonly input: NoInfer<I> & JsonValue },
-		): Effect.Effect<RaisedRequest, ChordCommandError> =>
-			Effect.gen(function* () {
-				const baseCtx = yield* resolveAmbientChordCtx;
-				return yield* Effect.tryPromise({
-					try: async (signal) => await raiseAsServer(things, type, args, withAbortSignal(signal, baseCtx)),
-					catch: (error) => classifyChordError(error, { contract: type.name, forCommand: true }),
-				});
-			}),
-	};
+	// TODO
 }
 
 /** Builds a `PiServerService` acquiring short-lived holds from a `Host` or `Ctx`. */
 export function makePiServerFromHost(
 	hostOrCtx: Pick<Host<PiRoamPrincipal>, "get"> | Pick<Ctx<PiRoamPrincipal>, "get">,
 ): PiServerService {
-	return {
-		oneThing: <C extends Contract, I, F>(
-			Kind: ThingKind<C, I, F>,
-		): Effect.Effect<IdOf<ThingKind<C, I, F>>, ChordCommandError> =>
-			Effect.gen(function* () {
-				const baseCtx = yield* resolveAmbientChordCtx;
-				return yield* Effect.tryPromise({
-					try: async (signal) => {
-						const callCtx = withAbortSignal(signal, baseCtx);
-						const oneRef = await hostOrCtx.get(OneThing, { kind: Kind.name }, callCtx);
-						try {
-							const id = await until(oneRef.thing, (value) => value !== "", callCtx);
-							return id as IdOf<ThingKind<C, I, F>>;
-						} finally {
-							if (
-								"release" in oneRef &&
-								typeof (oneRef as { readonly release?: unknown }).release === "function"
-							) {
-								(oneRef as { readonly release: () => void }).release();
-							}
-						}
-					},
-					catch: (error) => classifyChordError(error, { contract: Kind.name, forCommand: true }),
-				});
-			}),
-		raiseRequest: <I>(
-			type: RequestType<I>,
-			args: Parameters<typeof raiseAsServer<I>>[2] & { readonly input: NoInfer<I> & JsonValue },
-		): Effect.Effect<RaisedRequest, ChordCommandError> =>
-			Effect.gen(function* () {
-				const baseCtx = yield* resolveAmbientChordCtx;
-				return yield* Effect.tryPromise({
-					try: async (signal) => {
-						const callCtx = withAbortSignal(signal, baseCtx);
-						const things = await hostOrCtx.get(Things, {}, callCtx);
-						try {
-							return await raiseAsServer(things, type, args, callCtx);
-						} finally {
-							if (
-								"release" in things &&
-								typeof (things as { readonly release?: unknown }).release === "function"
-							) {
-								(things as { readonly release: () => void }).release();
-							}
-						}
-					},
-					catch: (error) => classifyChordError(error, { contract: type.name, forCommand: true }),
-				});
-			}),
-	};
+	// TODO
 }
 
 /** Provides an already-constructed `PiServerService`. */
-export const PiServerLayer = (service: PiServerService): Layer.Layer<PiServer> => Layer.succeed(PiServer, service);
+export const PiServerLayer = (service: PiServerService): Layer.Layer<PiServer> => {
+	// TODO
+};
 
 /** Provides `PiServer` backed by a local object's `self.get(...)`. */
 export const PiServerFromSelfLayer = (self: Pick<Self<PiRoamPrincipal>, "get">): Layer.Layer<PiServer> =>
-	Layer.sync(PiServer, () => makePiServerFromSelf(self));
+	{
+	// TODO
+};
 
 /** Provides `PiServer` reading `ChordSelf` from the layer context. */
 export const PiServerLive: Layer.Layer<PiServer, never, ChordSelf> = Layer.effect(
@@ -189,7 +109,9 @@ export const PiServerLive: Layer.Layer<PiServer, never, ChordSelf> = Layer.effec
 /** Provides `PiServer` backed by a Chord `Host` or call `Ctx`. */
 export const PiServerFromHostLayer = (
 	hostOrCtx: Pick<Host<PiRoamPrincipal>, "get"> | Pick<Ctx<PiRoamPrincipal>, "get">,
-): Layer.Layer<PiServer> => Layer.sync(PiServer, () => makePiServerFromHost(hostOrCtx));
+): Layer.Layer<PiServer> => {
+	// TODO
+};
 
 /**
  * Provides `PiServer` via a host-lifetime `contribute(...)` object holding
@@ -199,33 +121,14 @@ export const PiServerFromFacetHostLayer = (
 	host: FacetHost<PiRoamPrincipal>,
 	contributorId: Parameters<typeof contribute>[1],
 ): Layer.Layer<PiServer> => {
-	const currentRef = makeState<PiServerService | undefined>(undefined);
-	contribute(host, contributorId, (self) => {
-		const svc = makePiServerFromSelf(self);
-		setState(currentRef, svc);
-		self.open(
-			async () => svc,
-			async (opened) => {
-				modifyState(currentRef, (prev): readonly [undefined, PiServerService | undefined] =>
-					prev === opened ? [undefined, undefined] : [undefined, prev],
-				);
-			},
-		);
-	});
-	return Layer.sync(PiServer, () => {
-		const active = getState(currentRef);
-		if (active === undefined) {
-			throw new Error(`PiServer contributor "${String(contributorId)}" is not live.`);
-		}
-		return active;
-	});
+	// TODO
 };
 
 /** Resolves a seeded singleton Thing's live `ThingId` from the ambient `PiServer` service. */
 export function getOneThingEffect<C extends Contract, I, F>(
 	Kind: ThingKind<C, I, F>,
 ): Effect.Effect<IdOf<ThingKind<C, I, F>>, ChordCommandError, PiServer> {
-	return Effect.flatMap(PiServer, (server) => server.oneThing(Kind));
+	// TODO
 }
 
 /** Raises a registered Pi Roam Request from trusted server code via the ambient `PiServer` service. */
@@ -233,5 +136,5 @@ export function raiseServerRequestEffect<I>(
 	type: RequestType<I>,
 	args: Parameters<typeof raiseAsServer<I>>[2] & { readonly input: NoInfer<I> & JsonValue },
 ): Effect.Effect<RaisedRequest, ChordCommandError, PiServer> {
-	return Effect.flatMap(PiServer, (server) => server.raiseRequest(type, args));
+	// TODO
 }

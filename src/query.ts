@@ -118,51 +118,7 @@ export function defineChordHoldQuery<
 	const TTicks extends ReadonlyArray<string> | undefined = undefined,
 	ErrorSchema extends Query.Service.NoServices = typeof ChordQueryErrorSchema,
 >(options: ChordHoldQueryOptions<Name, Args, C, DataSchema, TTicks, ErrorSchema>) {
-	const snapshotSchema = contractReadSnapshotSchema(options.dataSchema, options.tickNames);
-	const errorSchema = (options.error ?? ChordQueryErrorSchema) as ErrorSchema;
-	const idleTimeToLive: Duration.Input = options.idleTimeToLive ?? (options.linger === false ? 0 : "30 seconds");
-
-	class ChordHoldQuery extends Query.StreamService<ChordHoldQuery>()(options.name, {
-		args: options.args,
-		success: snapshotSchema,
-		error: errorSchema,
-		idleTimeToLive,
-		tags: options.tags,
-		persist: options.persist,
-		reactivityKeys: options.reactivityKeys,
-		server: options.server,
-		refetchOnVisibility: options.refetchOnVisibility,
-		refetchOnConnectivity: options.refetchOnConnectivity,
-	} as never) {}
-
-	const layer = ChordHoldQuery.toLayer(
-		Effect.gen(function* () {
-			const chord = yield* PiChord;
-			return (args: Query.Service.ArgsSchema<Args>["Type"]) => {
-				const raw = chord.watch<
-					C,
-					DataSchema["Type"],
-					TTicks extends ReadonlyArray<string> ? TTicks[number] : string
-				>(options.contract, options.params(args), options.read, {
-					linger: options.linger,
-					ticks: options.tickNames,
-				});
-				if (options.mapError !== undefined) {
-					return raw.pipe(Stream.mapError(options.mapError));
-				}
-				return raw;
-			};
-		}) as never,
-	);
-
-	return Object.assign(ChordHoldQuery, { layer }) as unknown as ChordHoldQueryService<
-		ChordHoldQuery,
-		Name,
-		Args,
-		DataSchema,
-		TTicks,
-		ErrorSchema
-	>;
+	// TODO
 }
 
 export interface DefineThingQueryOptions<
@@ -190,32 +146,10 @@ export function defineThingQuery<
 	DataSchema extends Query.Service.NoServices,
 	const TTicks extends ReadonlyArray<string> | undefined = undefined,
 >(Kind: K, options: DefineThingQueryOptions<Name, DataSchema, TTicks, K>) {
-	return defineChordHoldQuery({
-		name: options.name,
-		contract: Kind.contract,
-		args: {
-			workspace: WorkspaceIdSchema,
-			thing: ThingIdSchema,
-		},
-		params: ({ workspace, thing }) => ({ workspace, thing }) as unknown as ParamsOf<K["contract"]>,
-		read: options.read,
-		dataSchema: options.dataSchema,
-		tickNames: options.tickNames,
-		linger: options.linger,
-		idleTimeToLive: options.idleTimeToLive,
-		tags: options.tags,
-	});
+	// TODO
 }
 
 // --- Standard things-layer queries ---
-
-const ListEnvelope = <Item extends Schema.Top & { readonly DecodingServices: never; readonly EncodingServices: never }>(
-	item: Item,
-) =>
-	Schema.Struct({
-		rows: Schema.Array(item),
-		moreAfter: Schema.Boolean,
-	});
 
 const OpensWithSchema = Schema.NullOr(
 	Schema.Union([
@@ -436,32 +370,5 @@ export function matchQueryResult<A, E, Out>(
 	result: AsyncResult.AsyncResult<A, E>,
 	handlers: MatchQueryResultHandlers<A, E, Out>,
 ): Out {
-	const meta: QueryWaitingMeta = { waiting: result.waiting };
-
-	if (AsyncResult.isInitial(result)) {
-		return handlers.loading(meta);
-	}
-
-	if (AsyncResult.isFailure(result)) {
-		const typed = Cause.findErrorOption(result.cause);
-		if (Option.isSome(typed)) {
-			if (isChordUnavailableError(typed.value)) {
-				return handlers.unavailable(typed.value, meta);
-			}
-			return handlers.failed(typed.value as Exclude<E, ChordUnavailableError>, meta);
-		}
-		return handlers.failed(
-			new ChordFailedError({
-				code: "defect",
-				message: Cause.pretty(result.cause),
-				retryable: false,
-			}),
-			meta,
-		);
-	}
-
-	if (handlers.isEmpty !== undefined && handlers.empty !== undefined && handlers.isEmpty(result.value)) {
-		return handlers.empty(result.value, meta);
-	}
-	return handlers.ready(result.value, meta);
+	// TODO
 }

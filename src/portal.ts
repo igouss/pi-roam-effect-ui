@@ -56,7 +56,7 @@ export class PortalRegistry extends Context.Service<PortalRegistry, PortalRegist
 		render: () => unknown,
 		debugName?: string,
 	): Effect.Effect<PortalMountHandle, never, PortalRegistry | Scope.Scope> {
-		return Effect.flatMap(PortalRegistry, (registry) => registry.mountEffect(node, render, debugName));
+		// TODO
 	}
 
 	static readonly snapshot: Effect.Effect<ReadonlyMap<string, PortalSlotItem>, never, PortalRegistry> = Effect.flatMap(
@@ -84,142 +84,8 @@ interface PortalRegistryState {
 
 const EMPTY_SNAPSHOT: ReadonlyMap<string, PortalSlotItem> = new Map();
 
-function buildSnapshot(entries: ReadonlyMap<string, PortalEntry>): ReadonlyMap<string, PortalSlotItem> {
-	if (entries.size === 0) return EMPTY_SNAPSHOT;
-	const next = new Map<string, PortalSlotItem>();
-	for (const [id, entry] of entries) {
-		next.set(id, entry.item);
-	}
-	return next;
-}
-
-function notifyAll(listeners: readonly (() => void)[]): void {
-	for (const listener of listeners) {
-		listener();
-	}
-}
-
 export const createPortalRegistry = (): PortalRegistryService => {
-	const stateRef = makeState<PortalRegistryState>({
-		nextId: 1,
-		entries: new Map(),
-		snapshot: EMPTY_SNAPSHOT,
-		listeners: new Set(),
-	});
-
-	const mount = (node: HTMLElement, render: () => unknown, debugName?: string): PortalMountHandle => {
-		const token = Symbol(debugName ?? "portal");
-		const { id, listeners } = modifyState(
-			stateRef,
-			(
-				state,
-			): readonly [{ readonly id: string; readonly listeners: readonly (() => void)[] }, PortalRegistryState] => {
-				const id = `portal-${String(state.nextId)}`;
-				const item: PortalSlotItem = { id, node, render, debugName };
-				const entries = new Map(state.entries);
-				entries.set(id, { item, token });
-				return [
-					{ id, listeners: [...state.listeners] },
-					{
-						nextId: state.nextId + 1,
-						entries,
-						snapshot: buildSnapshot(entries),
-						listeners: state.listeners,
-					},
-				];
-			},
-		);
-		notifyAll(listeners);
-
-		const releasedRef = makeState(false);
-		return {
-			id,
-			update: (nextRender) => {
-				if (getState(releasedRef)) return;
-				const toNotify = modifyState(stateRef, (state): readonly [readonly (() => void)[], PortalRegistryState] => {
-					const current = state.entries.get(id);
-					if (current === undefined || current.token !== token) return [[], state];
-					const entries = new Map(state.entries);
-					entries.set(id, {
-						token,
-						item: { ...current.item, render: nextRender },
-					});
-					return [
-						[...state.listeners],
-						{
-							...state,
-							entries,
-							snapshot: buildSnapshot(entries),
-						},
-					];
-				});
-				notifyAll(toNotify);
-			},
-			release: () => {
-				const shouldRelease = modifyState(releasedRef, (done) => (done ? [false, true] : [true, true]));
-				if (!shouldRelease) return;
-				const toNotify = modifyState(stateRef, (state): readonly [readonly (() => void)[], PortalRegistryState] => {
-					const current = state.entries.get(id);
-					if (current === undefined || current.token !== token) return [[], state];
-					const entries = new Map(state.entries);
-					entries.delete(id);
-					return [
-						[...state.listeners],
-						{
-							...state,
-							entries,
-							snapshot: buildSnapshot(entries),
-						},
-					];
-				});
-				notifyAll(toNotify);
-			},
-		};
-	};
-
-	const snapshot = () => getState(stateRef).snapshot;
-	const clear = () => {
-		const toNotify = modifyState(stateRef, (state): readonly [readonly (() => void)[], PortalRegistryState] => {
-			if (state.entries.size === 0) return [[], state];
-			return [
-				[...state.listeners],
-				{
-					...state,
-					entries: new Map(),
-					snapshot: EMPTY_SNAPSHOT,
-				},
-			];
-		});
-		notifyAll(toNotify);
-	};
-
-	return {
-		mount,
-		mountEffect: (node, render, debugName) =>
-			Effect.acquireRelease(
-				Effect.sync(() => mount(node, render, debugName)),
-				(handle) => Effect.sync(() => handle.release()),
-			),
-		snapshot,
-		snapshotEffect: Effect.sync(snapshot),
-		subscribe: (listener) => {
-			updateState(stateRef, (state) => {
-				const listeners = new Set(state.listeners);
-				listeners.add(listener);
-				return { ...state, listeners };
-			});
-			return () => {
-				updateState(stateRef, (state) => {
-					if (!state.listeners.has(listener)) return state;
-					const listeners = new Set(state.listeners);
-					listeners.delete(listener);
-					return { ...state, listeners };
-				});
-			};
-		},
-		clear,
-		clearEffect: Effect.sync(clear),
-	};
+	// TODO
 };
 
 /** Acquires a `PortalRegistryService` that clears all mounted portals when `Scope` closes. */
@@ -232,7 +98,9 @@ export const makePortalRegistry: Effect.Effect<PortalRegistryService, never, Sco
 export const PortalRegistryLive: Layer.Layer<PortalRegistry> = Layer.effect(PortalRegistry, makePortalRegistry);
 
 export const PortalRegistryLayer = (registry: PortalRegistryService): Layer.Layer<PortalRegistry> =>
-	Layer.succeed(PortalRegistry, registry);
+	{
+	// TODO
+};
 
 /**
  * Defines a dynamic inline React portal mount with reactive args updates and
@@ -246,47 +114,7 @@ export function defineReactPortal<const Name extends string, const In extends Re
 		readonly render: (args: Schema.Struct<In>["Type"]) => unknown;
 	},
 ) {
-	return Mount.make(
-		name,
-		{
-			args: options.args,
-			paint: (options.paint ?? (() => {})) as never,
-		},
-		(node: HTMLElement, initialArgs, changes) =>
-			Effect.gen(function* () {
-				const registry = yield* PortalRegistry;
-				const handleRef: StateRef<PortalMountHandle | undefined> = makeState<PortalMountHandle | undefined>(
-					undefined,
-				);
-				yield* Effect.sync(() => {
-					const handle = registry.mount(
-						node,
-						() => options.render(initialArgs as Schema.Struct<In>["Type"]),
-						name,
-					);
-					modifyState(handleRef, () => [undefined, handle]);
-				});
-				return yield* Stream.runForEach(changes, (next) =>
-					Effect.sync(() => {
-						getState(handleRef)?.update(() => options.render(next as Schema.Struct<In>["Type"]));
-					}),
-				).pipe(
-					Effect.as(Component.noop),
-					Effect.ensuring(
-						Effect.sync(() => {
-							const prev = modifyState(
-								handleRef,
-								(cur): readonly [PortalMountHandle | undefined, PortalMountHandle | undefined] => [
-									cur,
-									undefined,
-								],
-							);
-							prev?.release();
-						}),
-					),
-				);
-			}),
-	);
+	// TODO
 }
 
 /**
@@ -301,33 +129,7 @@ export function defineReactStreamPortal<const Name extends string, const In exte
 		readonly render: (args: Schema.Struct<In>["Type"], emit: (event: Event) => void) => unknown;
 	},
 ) {
-	return Mount.makeStream(
-		name,
-		{
-			args: options.args,
-			paint: (options.paint ?? (() => {})) as never,
-		},
-		(node: HTMLElement, initialArgs, changes) =>
-			Stream.callback<Event, never, PortalRegistry>((queue) =>
-				Effect.gen(function* () {
-					const registry = yield* PortalRegistry;
-					const emit = (event: Event): void => {
-						Queue.offerUnsafe(queue, event);
-					};
-					const handle = registry.mount(
-						node,
-						() => options.render(initialArgs as Schema.Struct<In>["Type"], emit),
-						name,
-					);
-					yield* Effect.addFinalizer(() => Effect.sync(() => handle.release()));
-					yield* Stream.runForEach(changes, (next) =>
-						Effect.sync(() => {
-							handle.update(() => options.render(next as Schema.Struct<In>["Type"], emit));
-						}),
-					).pipe(Effect.forkScoped);
-				}),
-			),
-	);
+	// TODO
 }
 
 /**
@@ -343,5 +145,5 @@ export const ReactComponentMount = defineReactPortal("ReactComponent", {
 });
 
 export function mountReactComponent(render: () => unknown) {
-	return ReactComponentMount({ render });
+	// TODO
 }

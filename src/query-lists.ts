@@ -51,12 +51,6 @@ import {
 	PiWorkspaceIdSchema as WorkspaceIdSchema,
 } from "./schema.ts";
 
-const ListEnvelope = <Item extends Query.Service.NoServices>(item: Item) =>
-	Schema.Struct({
-		rows: Schema.Array(item),
-		moreAfter: Schema.Boolean,
-	});
-
 // ---------------------------------------------------------------------------
 // 1. Paged list bridge (`listOf(Row)` + 0-arg `NullSchema` `more(ctx)`)
 // ---------------------------------------------------------------------------
@@ -101,55 +95,7 @@ export function defineChordPagedList<
 	const TTicks extends ReadonlyArray<string> | undefined = undefined,
 	MoreTick extends TickName<C> | undefined = undefined,
 >(options: DefineChordPagedListOptions<Name, C, RowSchema, Args, ListMember, TTicks, MoreTick>) {
-	const listMember = (options.listMember ?? "list") as ListMember;
-	const moreMethod = options.moreMethod ?? "more";
-	const dataSchema = Schema.Struct({
-		[listMember]: ListEnvelope(options.rowSchema),
-	}) as unknown as Schema.Struct<{
-		readonly [K in ListMember]: Schema.Struct<{
-			readonly rows: Schema.$Array<RowSchema>;
-			readonly moreAfter: Schema.Boolean;
-		}>;
-	}>;
-
-	const ListQuery = defineChordHoldQuery({
-		name: options.name,
-		contract: options.contract,
-		args: options.args,
-		params: options.params,
-		read: [listMember] as unknown as ReadonlyArray<ChordStateKeyOf<C>>,
-		dataSchema,
-		tickNames: options.tickNames,
-		linger: options.linger,
-		idleTimeToLive: options.idleTimeToLive,
-		tags: options.tags,
-	});
-
-	const argsSchema = (options.args ?? {}) as Command.ArgsInput;
-	const LoadMore = defineChordCommand({
-		name: `${options.name}/LoadMore`,
-		contract: options.contract,
-		args: argsSchema,
-		params: options.params as (args: Command.ArgsOf<Command.ArgsInput>) => ParamsOf<C>,
-		tick: options.moreTick,
-		linger: options.linger,
-		mode: "queue",
-		run: async (ref, _args, ctx) => {
-			// Chord `takesNoArgs` (`NullSchema`) methods accept `(ctx)` as 1 argument.
-			const fn = (ref as Record<string, unknown>)[moreMethod] as ((c: ChordContext) => Promise<null>) | undefined;
-			if (typeof fn !== "function") {
-				throw invalid("member", `Method "${moreMethod}" is not available on "${options.contract.name}".`);
-			}
-			await fn(ctx);
-		},
-	});
-
-	const layer = Layer.merge(ListQuery.layer, LoadMore.layer);
-	return {
-		Query: ListQuery,
-		LoadMore,
-		layer,
-	};
+	// TODO
 }
 
 // ---------------------------------------------------------------------------
@@ -211,41 +157,7 @@ export function defineChordInfiniteQuery<
 	>,
 	TTick extends TickName<C> | undefined = undefined,
 >(options: DefineChordInfiniteQueryOptions<Name, C, Args, PageSchema, Item, CursorSchema, TTick>) {
-	class ChordInfiniteQuery extends Query.InfiniteService<ChordInfiniteQuery>()(options.name, {
-		args: options.args,
-		page: options.pageSchema,
-		cursor: options.cursorSchema,
-		error: ChordCommandErrorSchema,
-		items: options.items,
-		key: options.key,
-		next: options.next,
-		staleTime: options.staleTime,
-		idleTimeToLive: options.idleTimeToLive,
-		tags: options.tags,
-		reactivityKeys: options.reactivityKeys,
-	} as never) {}
-
-	const layer = ChordInfiniteQuery.toLayer(
-		Effect.gen(function* () {
-			const chord = yield* PiChord;
-			return (args: Query.Service.ArgsSchema<Args>["Type"], cursor: Option.Option<CursorSchema["Type"]>) =>
-				chord.call<C, PageSchema["Type"], TTick>(options.contract, options.params(args), {
-					tick: options.tick,
-					linger: options.linger,
-					run: (ref, context) => options.run(ref, args, cursor, context),
-				});
-		}) as never,
-	);
-
-	return Object.assign(ChordInfiniteQuery, { layer }) as unknown as Query.InfiniteService<
-		ChordInfiniteQuery,
-		Name,
-		Query.Service.ArgsSchema<Args>,
-		PageSchema,
-		Item,
-		CursorSchema,
-		typeof ChordCommandErrorSchema
-	> & { readonly layer: Layer.Layer<ChordInfiniteQuery, never, PiChord> };
+	// TODO
 }
 
 // ---------------------------------------------------------------------------
@@ -422,12 +334,7 @@ export function lockedFieldsForThing(
 	kind: KindName,
 	thing: ThingId,
 ): { readonly by: ConfigLayer; readonly fields: ReadonlySet<string> } | null {
-	const row = rows.find((entry) => entry.kind === kind);
-	if (row === undefined || row.seed !== thing || row.lock === null) return null;
-	return {
-		by: row.lock.by,
-		fields: new Set(row.lock.fields),
-	};
+	// TODO
 }
 
 /** Live revision token of the caller's Pi Roam `RequestInbox`. */

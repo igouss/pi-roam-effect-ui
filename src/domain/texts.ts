@@ -72,18 +72,18 @@ export class DomainTexts extends Context.Service<DomainTexts, DomainTextsService
 ) {
 	/** Narrows `DomainTexts` to a known union of collaborative text short names. */
 	static typed<TShort extends string = string>(): Effect.Effect<DomainTextsService<TShort>, never, DomainTexts> {
-		return Effect.map(DomainTexts, (service) => service as unknown as DomainTextsService<TShort>);
+		// TODO
 	}
 
 	/** Narrows `DomainTexts` to the collaborative text short names declared on `domainThing`. */
 	static forThing<DT extends AnyDomainThing>(
 		_thing: DT,
 	): Effect.Effect<DomainTextsService<DomainTextNameOf<DT>>, never, DomainTexts> {
-		return Effect.map(DomainTexts, (service) => service as unknown as DomainTextsService<DomainTextNameOf<DT>>);
+		// TODO
 	}
 
 	static read(short: string): Effect.Effect<TextWritten, ChordCommandError, DomainTexts> {
-		return Effect.flatMap(DomainTexts, (service) => service.read(short));
+		// TODO
 	}
 
 	static setText(
@@ -91,21 +91,21 @@ export class DomainTexts extends Context.Service<DomainTexts, DomainTextsService
 		text: string,
 		options?: { readonly base?: string | undefined },
 	): Effect.Effect<TextWritten, ChordCommandError, DomainTexts> {
-		return Effect.flatMap(DomainTexts, (service) => service.setText(short, text, options));
+		// TODO
 	}
 
 	static replace(
 		short: string,
 		edits: ReadonlyArray<{ readonly old: string; readonly new: string }>,
 	): Effect.Effect<TextWritten, ChordCommandError, DomainTexts> {
-		return Effect.flatMap(DomainTexts, (service) => service.replace(short, edits));
+		// TODO
 	}
 
 	static quote(
 		short: string,
 		anchors: ReadonlyArray<TextAnchor>,
 	): Effect.Effect<TextQuote[], ChordCommandError, DomainTexts> {
-		return Effect.flatMap(DomainTexts, (service) => service.quote(short, anchors));
+		// TODO
 	}
 }
 
@@ -136,67 +136,5 @@ export function compileDomainTexts<TTick extends string, Input>(
 	defaultWriteTick: TTick,
 	grantMember: (tick: TTick, memberName: string) => void,
 ): CompiledTextsBundle<TTick> {
-	const compiledTexts: Record<string, CompiledDomainTextSpec<TTick>> = {};
-	const stateMembers: Record<string, PiSchema> = {};
-	const methodMembers: Record<string, ReturnType<typeof method>> = {};
-	const eventMembers: Record<string, PiSchema> = {};
-
-	if (specs === undefined) {
-		return { compiledTexts, stateMembers, methodMembers, eventMembers };
-	}
-
-	const writtenResult = obj({ counter: int(), text: str() });
-	const editsSchema = arr(TextReplacement, { min: 1, max: 100 });
-
-	for (const [short, spec] of Object.entries(specs)) {
-		const textMembers = plugin.text(short) as TextMembers<string>;
-		const readTick = (spec.readTick ?? defaultReadTick) as TTick;
-		const writeTick = (spec.writeTick ?? defaultWriteTick) as TTick;
-		const exposeMethods = spec.methods !== false;
-		const readMethodName = `${short}ReadText`;
-		const writeMethodName = `${short}WriteText`;
-		const editMethodName = `${short}EditText`;
-
-		Object.assign(stateMembers, textMembers.state);
-		Object.assign(methodMembers, textMembers.methods);
-		Object.assign(eventMembers, textMembers.events);
-
-		for (const memberName of textMembers.reads) {
-			grantMember(readTick, memberName);
-		}
-		for (const memberName of textMembers.writes) {
-			grantMember(writeTick, memberName);
-		}
-
-		if (exposeMethods) {
-			methodMembers[readMethodName] = method(obj({}), writtenResult);
-			methodMembers[writeMethodName] = method(
-				obj({
-					text: spec.maxLength !== undefined ? str({ max: spec.maxLength }) : str(),
-					base: opt(str()),
-				}),
-				writtenResult,
-			);
-			methodMembers[editMethodName] = method(obj({ edits: editsSchema }), writtenResult);
-			grantMember(readTick, readMethodName);
-			grantMember(writeTick, writeMethodName);
-			grantMember(writeTick, editMethodName);
-		}
-
-		compiledTexts[short] = {
-			short,
-			members: textMembers,
-			readTick,
-			writeTick,
-			...(spec.maxLength !== undefined ? { maxLength: spec.maxLength } : {}),
-			...(spec.check !== undefined ? { check: spec.check } : {}),
-			...(spec.initialFromInput !== undefined ? { initialFromInput: spec.initialFromInput } : {}),
-			exposeMethods,
-			readMethodName,
-			writeMethodName,
-			editMethodName,
-		};
-	}
-
-	return { compiledTexts, stateMembers, methodMembers, eventMembers };
+	// TODO
 }

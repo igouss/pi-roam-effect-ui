@@ -24,12 +24,6 @@ import { makeState, modifyState, setState } from "../state.ts";
 /** Minimal Chord Host surface required to observe registries outside React. */
 export type RegistryHost = Pick<Host<PiRoamPrincipal>, "usableRegistry" | "registry">;
 
-function registryNameOf<C, V>(R: Registry<C, V>): string {
-	return typeof (R as { readonly name?: unknown }).name === "string"
-		? (R as { readonly name: string }).name
-		: "registry";
-}
-
 type RegistryWatchState<V> =
 	| { readonly _tag: "Initial" }
 	| { readonly _tag: "Emitted"; readonly last: V }
@@ -41,72 +35,7 @@ type RegistryWatchState<V> =
  * awaits `host.registry(R, ctx)`, then streams every subsequent recomposed value.
  */
 export function watchHostRegistry<C, V>(host: RegistryHost, R: Registry<C, V>): Stream.Stream<V, ChordQueryError> {
-	const name = registryNameOf(R);
-	return Stream.callback<V, ChordQueryError>((queue) =>
-		Effect.gen(function* () {
-			const stop = new AbortController();
-			const stateRef = makeState<RegistryWatchState<V>>({ _tag: "Initial" });
-
-			yield* Effect.addFinalizer(() =>
-				Effect.sync(() => {
-					setState(stateRef, { _tag: "Stopped" });
-					stop.abort();
-				}),
-			);
-
-			const emit = (value: V): void => {
-				if (stop.signal.aborted) return;
-				const shouldEmit = modifyState(stateRef, (state): readonly [boolean, RegistryWatchState<V>] => {
-					if (state._tag === "Stopped") return [false, state];
-					if (state._tag === "Emitted" && Object.is(state.last, value)) return [false, state];
-					return [true, { _tag: "Emitted", last: value }];
-				});
-				if (shouldEmit) {
-					Queue.offerUnsafe(queue, value);
-				}
-			};
-
-			const ctx = withAbortSignal(stop.signal, BACKGROUND_CONTEXT);
-			const regValue =
-				host.usableRegistry(R) ??
-				(yield* Effect.tryPromise({
-					try: () => host.registry(R, ctx),
-					catch: (error) => classifyChordError(error, { contract: name }),
-				}));
-
-			if (stop.signal.aborted) return;
-			try {
-				emit(regValue.value);
-			} catch {
-				// Registry value not readable synchronously yet; wait for watch handle.
-			}
-
-			const handle = yield* Effect.acquireRelease(
-				Effect.tryPromise({
-					try: () => regValue.watch(ctx),
-					catch: (error) => classifyChordError(error, { contract: name }),
-				}),
-				(h) =>
-					Effect.sync(() => {
-						void h.stop().catch(() => {});
-					}),
-			);
-
-			if (stop.signal.aborted) return;
-			emit(handle.value);
-			handle.start(async (call) => {
-				if (call.kind === "value") {
-					emit(call.value);
-				}
-			});
-		}).pipe(
-			Effect.catch((error) =>
-				Effect.sync(() => {
-					Queue.failCauseUnsafe(queue, Cause.fail(error));
-				}),
-			),
-		),
-	);
+	// TODO
 }
 
 export interface DefineRegistryQueryOptions<Name extends string, C, V, ValueSchema extends Query.Service.NoServices> {
@@ -137,26 +66,7 @@ export type RegistryQueryService<
 export function defineRegistryQuery<const Name extends string, C, V, ValueSchema extends Query.Service.NoServices>(
 	options: DefineRegistryQueryOptions<Name, C, V, ValueSchema>,
 ) {
-	class HostRegistryQuery extends Query.StreamService<HostRegistryQuery>()(options.name, {
-		args: {},
-		success: options.schema,
-		error: ChordQueryErrorSchema,
-		idleTimeToLive: options.idleTimeToLive ?? "30 seconds",
-		tags: options.tags,
-	} as never) {}
-
-	const layer = HostRegistryQuery.toLayer(
-		Effect.gen(function* () {
-			const host = yield* PiHost;
-			return () => watchHostRegistry(host, options.registry);
-		}) as never,
-	);
-
-	return Object.assign(HostRegistryQuery, { layer }) as unknown as RegistryQueryService<
-		HostRegistryQuery,
-		Name,
-		ValueSchema
-	>;
+	// TODO
 }
 
 export interface DefineRegistrySubscriptionOptions<C, V, A, Msg> {
@@ -175,27 +85,7 @@ export interface DefineRegistrySubscriptionOptions<C, V, A, Msg> {
 export function defineRegistrySubscription<C, V, A = V, Msg = unknown>(
 	options: DefineRegistrySubscriptionOptions<C, V, A, Msg>,
 ): (key?: string) => Subscription.Subscription<Msg, PiHost> {
-	const decode = options.schema !== undefined ? Schema.decodeUnknownSync(options.schema) : undefined;
-	return (key = options.name) =>
-		Subscription.make(
-			key,
-			Stream.unwrap(
-				Effect.map(PiHost, (host) => {
-					const base = watchHostRegistry(host, options.registry);
-					const shaped = options.emitInitial === false ? base.pipe(Stream.drop(1)) : base;
-					return shaped.pipe(
-						Stream.map((raw) => {
-							const decoded = decode !== undefined ? decode(raw) : (raw as unknown as A);
-							return options.onValue(decoded);
-						}),
-						Stream.catch((error) => {
-							const mapped = options.onError?.(error);
-							return mapped !== undefined ? Stream.succeed(mapped) : Stream.empty;
-						}),
-					);
-				}),
-			),
-		);
+	// TODO
 }
 
 /**
@@ -210,11 +100,5 @@ export function onHostRegistryChange<C, V, Msg>(
 		readonly onError?: ((error: ChordQueryError) => Msg | undefined) | undefined;
 	},
 ): Subscription.Subscription<Msg, PiHost> {
-	return defineRegistrySubscription<C, V, V, Msg>({
-		name: options?.key ?? `pi.registry/${registryNameOf(registry)}`,
-		registry,
-		onValue,
-		onError: options?.onError,
-		emitInitial: options?.emitInitial,
-	})();
+	// TODO
 }

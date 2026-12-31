@@ -204,33 +204,6 @@ export class AdvanceReloadGeneration extends Domain.Command("AdvanceReloadGenera
 	rejects: [],
 }) {}
 
-// --- Pure helpers ---
-
-function uniqueSorted(items: ReadonlyArray<string>): Array<string> {
-	return [...new Set(items)].sort();
-}
-
-function mergeFollowCandidates(
-	existing: ReadonlyArray<string>,
-	incoming: ReadonlyArray<string>,
-	knownNonFollowable: ReadonlyArray<string>,
-): Array<string> {
-	const excluded = new Set(knownNonFollowable);
-	return uniqueSorted([...existing, ...incoming.filter((m) => !excluded.has(m))]);
-}
-
-function hasDisjointFollowSets(followed: ReadonlyArray<string>, nonFollowable: ReadonlyArray<string>): boolean {
-	const blocked = new Set(nonFollowable);
-	for (const member of followed) {
-		if (blocked.has(member)) return false;
-	}
-	return true;
-}
-
-function combineLingerPolicy(a: LingerPolicy, b: LingerPolicy): LingerPolicy {
-	return a === "Allowed" && b === "Allowed" ? "Allowed" : "Immediate";
-}
-
 // --- Aggregate ---
 
 export class ChordHoldEntry extends Domain.Aggregate("ChordHoldEntry", {

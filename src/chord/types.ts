@@ -155,7 +155,7 @@ export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/
 		read: ReadonlyArray<ChordStateKeyOf<C>>,
 		options?: WatchOptions,
 	): Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError, PiChord> {
-		return Stream.unwrap(Effect.map(PiChord, (chord) => chord.watch<C, TData, TTick>(Type, params, read, options)));
+		// TODO
 	}
 
 	static call<C extends Contract, A, TTick extends TickName<C> | undefined = undefined>(
@@ -163,7 +163,7 @@ export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/
 		params: ParamsOf<C>,
 		options: Omit<CallOptions<C, TTick, A>, "mapError">,
 	): Effect.Effect<A, ChordCommandError, PiChord> {
-		return Effect.flatMap(PiChord, (chord) => chord.call<C, A, TTick>(Type, params, options));
+		// TODO
 	}
 
 	static events<
@@ -180,7 +180,7 @@ export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/
 			readonly linger?: boolean | undefined;
 		},
 	): Stream.Stream<A, ChordQueryError, PiChord> {
-		return Stream.unwrap(Effect.map(PiChord, (chord) => chord.events<C, E, A, TTick>(Type, params, options)));
+		// TODO
 	}
 
 	static pinHydratedScoped<C extends Contract>(
@@ -188,11 +188,11 @@ export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/
 		params: ParamsOf<C>,
 		initial: HydratedHoldSource,
 	): Effect.Effect<HydratedHoldPin, never, PiChord | Scope.Scope> {
-		return Effect.flatMap(PiChord, (chord) => chord.pinHydratedEffect(Type, params, initial));
+		// TODO
 	}
 
 	static retry<C extends Contract>(Type: C, params: ParamsOf<C>): Effect.Effect<void, never, PiChord> {
-		return Effect.flatMap(PiChord, (chord) => chord.retry(Type, params));
+		// TODO
 	}
 
 	static readonly drain: Effect.Effect<void, never, PiChord> = Effect.flatMap(PiChord, (chord) => chord.drain());
@@ -206,20 +206,19 @@ export class PiChord extends Context.Service<PiChord, PiChordService>()("igouss/
 
 /** Canonical Map key for flat Chord contract params (entries sorted by key, JSON-encoded). */
 export function paramsKey(params: object): string {
-	return JSON.stringify(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+	// TODO
 }
 
 const neverLingeringContracts = new WeakSet<Contract>();
 
 /** Marks a remote contract as never lingering (released at microtask end when unused). */
 export function markNeverLingers<C extends Contract>(contract: C): C {
-	neverLingeringContracts.add(contract);
-	return contract;
+	// TODO
 }
 
 /** Whether references to `Type` may linger after their last user leaves. */
 export function contractAllowsLinger(Type: Contract): boolean {
-	return !neverLingeringContracts.has(Type);
+	// TODO
 }
 
 /**
@@ -233,20 +232,15 @@ export function defineRemoteContract<const P extends string, const S extends str
 	declaration: Decl,
 	options?: { readonly linger?: false },
 ): Contract {
-	// biome-ignore lint/suspicious/noExplicitAny: forwards directly to Pi Roam plugin.remote overloads
-	const contract = (plugin.remote as any)(short, declaration, options) as Contract;
-	if (options?.linger === false) {
-		markNeverLingers(contract);
-	}
-	return contract;
+	// TODO
 }
 
 export function namesNoFollowedMember(error: unknown): boolean {
-	return isChordError(error) && error.code === "invalid" && error.reason === "member";
+	// TODO
 }
 
 export function contractNameOf(Type: Contract): string {
-	return typeof Type.name === "string" ? Type.name : "unknown";
+	// TODO
 }
 
 export interface FollowProbeState {
@@ -302,16 +296,7 @@ export type StreamEvent<TData, TTick extends string> =
 export function eventToStream<TData, TTick extends string>(
 	event: StreamEvent<TData, TTick>,
 ): Stream.Stream<ChordReadSnapshot<TData, TTick>, ChordQueryError> {
-	switch (event._tag) {
-		case "snapshot":
-			return Stream.succeed(event.value);
-		case "reconnecting":
-			return Stream.fromEffect(Query.reconnecting).pipe(Stream.drain);
-		case "clearAndFail":
-			return Stream.fromEffect(Query.clearSuccess.pipe(Effect.andThen(Effect.fail(event.error))));
-		case "fail":
-			return Stream.fail(event.error);
-	}
+	// TODO
 }
 
 export interface AnyWatchable {
@@ -332,104 +317,38 @@ export interface AnyWatchable {
 }
 
 export function isWatchable(u: unknown): u is AnyWatchable {
-	return (
-		typeof u === "object" &&
-		u !== null &&
-		"watch" in u &&
-		typeof (u as { readonly watch?: unknown }).watch === "function" &&
-		"value" in u
-	);
+	// TODO
 }
 
 export function readTickNames(Type: Contract, explicit: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
-	if (explicit !== undefined) return explicit;
-	try {
-		return ticksOf(Type).map((t) => t.name);
-	} catch {
-		return [];
-	}
+	// TODO
 }
 
 export function buildCanMap(
 	granted: ReadonlySet<string> | undefined,
 	declaredTicks: ReadonlyArray<string>,
 ): Record<string, boolean> {
-	const can: Record<string, boolean> = {};
-	for (const tick of declaredTicks) {
-		can[tick] = granted?.has(tick) === true;
-	}
-	if (granted !== undefined) {
-		for (const name of granted) {
-			if (!(name in can)) {
-				can[name] = true;
-			}
-		}
-	}
-	return can;
+	// TODO
 }
 
 export function parseInvalidMember(error: unknown, candidates: ReadonlyArray<string>): string | undefined {
-	if (!isChordError(error) || error.code !== "invalid" || error.reason !== "member") {
-		return undefined;
-	}
-	const message = error.message;
-	for (const candidate of candidates) {
-		if (
-			message.includes(`"${candidate}"`) ||
-			message.includes(`'${candidate}'`) ||
-			message.includes(` ${candidate}`)
-		) {
-			return candidate;
-		}
-	}
-	return undefined;
+	// TODO
 }
 
 export function combineLingerPolicy(a: LingerPolicy, b: LingerPolicy): LingerPolicy {
-	return a === "Allowed" && b === "Allowed" ? "Allowed" : "Immediate";
+	// TODO
 }
 
 export function nextConnectionState(current: HoldConnectionState, refState: RefState): HoldConnectionState {
-	switch (refState.kind) {
-		case "live":
-			return { _tag: "Live" };
-		case "loading": {
-			const reconnecting =
-				current._tag === "Live" ||
-				current._tag === "Reconnecting" ||
-				(current._tag === "Failed" && current.retainsSnapshot);
-			return reconnecting ? { _tag: "Reconnecting" } : { _tag: "Connecting" };
-		}
-		case "failed": {
-			if (refState.cause.kind === "transient" || refState.cause.kind === "waiting") {
-				const reconnecting =
-					current._tag === "Live" ||
-					current._tag === "Reconnecting" ||
-					(current._tag === "Failed" && current.retainsSnapshot);
-				return reconnecting ? { _tag: "Reconnecting" } : { _tag: "Connecting" };
-			}
-			if (refState.cause.kind === "denied") {
-				return { _tag: "Unavailable" };
-			}
-			const retainsSnapshot =
-				current._tag === "Live" ||
-				current._tag === "Reconnecting" ||
-				(current._tag === "Failed" && current.retainsSnapshot);
-			return { _tag: "Failed", retainsSnapshot };
-		}
-		case "ended":
-			return { _tag: "Ended" };
-	}
+	// TODO
 }
 
 export function hasActiveLease(record: HoldRecordState): boolean {
-	return record.lease._tag === "Active" && record.lease.users + record.lease.inFlightCalls > 0;
+	// TODO
 }
 
 export function activeCountsOf(record: HoldRecordState): { readonly users: number; readonly inFlightCalls: number } {
-	return record.lease._tag === "Active"
-		? { users: record.lease.users, inFlightCalls: record.lease.inFlightCalls }
-		: { users: 0, inFlightCalls: 0 };
+	// TODO
 }
 
 export type WatchCursorState =

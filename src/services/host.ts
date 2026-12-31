@@ -12,4 +12,6 @@ export class PiHost extends Context.Service<PiHost, Host<PiRoamPrincipal>>()("ig
 /**
  * Provides `PiHost` for a Chord page host.
  */
-export const PiHostLayer = (host: Host<PiRoamPrincipal>): Layer.Layer<PiHost> => Layer.succeed(PiHost, host);
+export const PiHostLayer = (host: Host<PiRoamPrincipal>): Layer.Layer<PiHost> => {
+	// TODO
+};

@@ -5,5 +5,5 @@ import { serveDomainThing } from "../../src/server/index.ts";
 import { SmokeDoc } from "./contract.ts";
 
 export default defineFacet((host, self) => {
-	serveDomainThing(host, self, SmokeDoc);
+	// TODO
 });
