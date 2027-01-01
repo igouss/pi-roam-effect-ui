@@ -41,6 +41,42 @@ export const InspectorSessionSummarySchema = Schema.Struct({
 });
 export type InspectorSessionSummary = typeof InspectorSessionSummarySchema.Type;
 
+/**
+ * A session paired inseparably with its non-null `pausedAtSeq`, preventing UI or
+ * server code from showing one session's paused sequence while resuming another.
+ */
+export interface PausedSessionTarget {
+	readonly id: string;
+	readonly pausedAtSeq: number;
+}
+
+/**
+ * Selects the paused session to resume: prefers `preferredSessionId` when that
+ * session is itself paused, otherwise falls back to the most recent paused
+ * (and connected, when `connectedOnly` is true) session.
+ */
+export function selectPausedSession(
+	sessions: ReadonlyArray<Pick<InspectorSessionSummary, "id" | "connected" | "pausedAtSeq">>,
+	options?: {
+		readonly preferredSessionId?: string | null | undefined;
+		readonly connectedOnly?: boolean | undefined;
+	},
+): PausedSessionTarget | null {
+	const connectedOnly = options?.connectedOnly === true;
+	const isEligible = (
+		s: Pick<InspectorSessionSummary, "id" | "connected" | "pausedAtSeq">,
+	): s is PausedSessionTarget & { readonly connected: boolean } =>
+		s.pausedAtSeq !== null && (!connectedOnly || s.connected);
+
+	const preferred = options?.preferredSessionId;
+	if (preferred !== undefined && preferred !== null) {
+		const match = sessions.find((s) => s.id === preferred);
+		if (match !== undefined && isEligible(match)) return { id: match.id, pausedAtSeq: match.pausedAtSeq };
+	}
+	const fallback = sessions.findLast(isEligible);
+	return fallback !== undefined ? { id: fallback.id, pausedAtSeq: fallback.pausedAtSeq } : null;
+}
+
 export const InspectorControlKindSchema = Schema.Literals(["show-entry", "resume", "dispatch"]);
 export type InspectorControlKind = typeof InspectorControlKindSchema.Type;
 

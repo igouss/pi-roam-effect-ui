@@ -29,7 +29,10 @@ import {
 	type InspectorPath,
 	type InspectorSessionSummary,
 	InspectorConfigValue,
+	selectPausedSession,
 } from "./contract.ts";
+
+type StateWireEntry = Extract<MessageLog.WireEntry, { readonly _tag: "Waiting" | "Mounted" | "Update" }>;
 
 const MESSAGE_TAGS = new Set(["Waiting", "Mounted", "Update", "Failed", "LayerFailed"]);
 const COMMAND_TAGS = new Set([
@@ -41,6 +44,45 @@ const COMMAND_TAGS = new Set([
 ]);
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const CONTROL_TIMEOUT_MS = 5_000;
+
+function isStateWireEntry(entry: MessageLog.WireEntry | Inspector.Outside): entry is StateWireEntry {
+	return entry._tag === "Waiting" || entry._tag === "Mounted" || entry._tag === "Update";
+}
+
+function entryInstance(entry: MessageLog.WireEntry): number | undefined {
+	return "instance" in entry && typeof entry.instance === "number" ? entry.instance : undefined;
+}
+
+function requireInBufferEntry(session: Inspector.Session, seq: number): MessageLog.WireEntry {
+	const entry = session.resolve(seq);
+	if (entry._tag === "Outside") {
+		throw invalid("params", `Effect UI entry #${String(seq)} is outside the buffer.`);
+	}
+	return entry;
+}
+
+function requireStateEntry(session: Inspector.Session, seq: number): StateWireEntry {
+	const entry = requireInBufferEntry(session, seq);
+	if (!isStateWireEntry(entry)) {
+		throw invalid("params", `Effect UI entry #${String(seq)} (${entry._tag}) does not carry a Model state.`);
+	}
+	return entry;
+}
+
+function resolveInstanceStateAt(session: Inspector.Session, instance: number, at: number): StateWireEntry {
+	const entry = requireInBufferEntry(session, at);
+	if (isStateWireEntry(entry) && entry.instance === instance) return entry;
+	const prior = session
+		.entries()
+		.findLast((e): e is StateWireEntry => e.seq <= at && isStateWireEntry(e) && e.instance === instance);
+	if (prior === undefined) {
+		throw invalid(
+			"params",
+			`No recorded Model state for Effect UI instance ${String(instance)} at or before entry #${String(at)}.`,
+		);
+	}
+	return prior;
+}
 
 interface SessionMeta {
 	app: string | null;
@@ -274,7 +316,7 @@ export default defineFacet((host) => {
 					const s = resolveSession(session);
 					let rows = s.entries();
 					if (instance !== undefined) {
-						rows = rows.filter((e) => (e as { readonly instance?: number }).instance === instance);
+						rows = rows.filter((e) => entryInstance(e) === instance);
 					}
 					if (filter === "messages") rows = rows.filter((e) => MESSAGE_TAGS.has(e._tag));
 					else if (filter === "commands") rows = rows.filter((e) => COMMAND_TAGS.has(e._tag));
@@ -294,7 +336,7 @@ export default defineFacet((host) => {
 					const entries =
 						instance === undefined
 							? s.entries()
-							: s.entries().filter((e) => (e as { readonly instance?: number }).instance === instance);
+							: s.entries().filter((e) => entryInstance(e) === instance);
 					return {
 						total: entries.length,
 						messages: entries.filter((e) => MESSAGE_TAGS.has(e._tag)).length,
@@ -304,10 +346,7 @@ export default defineFacet((host) => {
 
 				getEntry: async ({ session, seq, path }) => {
 					const s = resolveSession(session);
-					const resolved = s.resolve(seq);
-					if (resolved._tag === "Outside") {
-						throw invalid("params", `Effect UI entry #${String(seq)} is outside the buffer.`);
-					}
+					const resolved = requireInBufferEntry(s, seq);
 					return (selectPath(resolved, path) ?? null) as JsonValue;
 				},
 
@@ -323,12 +362,8 @@ export default defineFacet((host) => {
 				getState: async ({ session, instance, at, path }) => {
 					const s = resolveSession(session);
 					if (at !== undefined) {
-						const entry = s.resolve(at);
-						if (entry._tag === "Outside") {
-							throw invalid("params", `Effect UI entry #${String(at)} is outside the buffer.`);
-						}
-						const model = (entry as { readonly model?: unknown }).model;
-						return (selectPath(model, path) ?? null) as JsonValue;
+						const stateEntry = resolveInstanceStateAt(s, instance, at);
+						return (selectPath(stateEntry.model, path) ?? null) as JsonValue;
 					}
 					const st = s.state(instance);
 					if (st === undefined) {
@@ -339,17 +374,19 @@ export default defineFacet((host) => {
 
 				diffState: async ({ session, seq, from }) => {
 					const s = resolveSession(session);
-					const target = s.resolve(seq);
-					if (target._tag === "Outside") {
-						throw invalid("params", `Effect UI entry #${String(seq)} is outside the buffer.`);
-					}
-					const afterModel = (target as { readonly model?: JsonValue }).model ?? null;
+					const target = requireStateEntry(s, seq);
+					const afterModel = target.model as JsonValue;
 					let beforeModel: JsonValue = null;
 					if (from !== undefined) {
-						const prev = s.resolve(from);
-						beforeModel = prev._tag === "Outside" ? null : ((prev as { readonly model?: JsonValue }).model ?? null);
+						beforeModel = requireStateEntry(s, from).model as JsonValue;
 					} else {
 						const prev = s.previous(seq);
+						if (prev !== undefined && prev.model === undefined) {
+							throw invalid(
+								"params",
+								`Previous Model state entry #${String(prev.seq)} is outside the buffer.`,
+							);
+						}
 						beforeModel = (prev?.model as JsonValue | undefined) ?? null;
 					}
 					return Inspector.diff(beforeModel, afterModel) as unknown as JsonValue[];
@@ -365,8 +402,16 @@ export default defineFacet((host) => {
 					if (input.kind === "dispatch" && !cfg.dispatchAllowed) {
 						throw forbidden("Dispatch is disabled. Enable it in Effect UI Inspector settings first.");
 					}
+					const metaList = [...sessionMeta.entries()].map(([id, m]) => ({
+						id,
+						connected: m.connected,
+						pausedAtSeq: m.pausedAtSeq,
+					}));
 					const sessionId =
 						input.session ??
+						(input.kind === "resume"
+							? selectPausedSession(metaList, { connectedOnly: true })?.id
+							: undefined) ??
 						[...sessionMeta.entries()].findLast(([, m]) => m.connected)?.[0];
 					if (sessionId === undefined || sessionMeta.get(sessionId)?.connected !== true) {
 						throw invalid("params", "No active Effect UI DevTools sink is attached for this session.");

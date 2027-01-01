@@ -27,21 +27,27 @@ import {
 	PluginError,
 	plugin,
 	Server,
+	Session,
 	type SessionId,
 	str,
 	themesFacet,
 	translationsFacet,
+	Workspace,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { kindServer } from "@earendil-works/pi-roam/v1/testing";
 import { PageConnection } from "@earendil-works/pi-roam/v1/web";
+import { withChordHost } from "@earendil-works/pi-roam/v1/worker";
+import { KindTools } from "@earendil-works/pi-roam/v1/worker/harness";
 import * as Cause from "effect/Cause";
 import * as ContextTag from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Html from "effect/ui/html/Html";
 import * as UiSchema from "effect/ui/UiSchema";
 // @ts-expect-error jsdom has no bundled types
@@ -49,8 +55,9 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { SmokeDoc } from "../examples/smoke-consumer/contract.ts";
-import { EffectUiInspector } from "../plugins/effect-ui-devtools/contract.ts";
+import { EffectUiInspector, selectPausedSession } from "../plugins/effect-ui-devtools/contract.ts";
 import devtoolsServer from "../plugins/effect-ui-devtools/server.ts";
+import devtoolsWorker from "../plugins/effect-ui-devtools/worker.ts";
 import {
 	ChordFailedError,
 	ChordUnavailableError,
@@ -62,6 +69,7 @@ import {
 	isExpectedTeardownError,
 	matchChordQuery,
 	PiHost,
+	subscribeEvent,
 	toChordError,
 	toChordUnavailable,
 } from "../src/chord/index.ts";
@@ -659,5 +667,263 @@ describe("Error handling & fault isolation across Chord, Server, Worker, Domain,
 			await n.close();
 			throw err;
 		}
+	});
+
+	it("resolves instance-scoped historical getState, validates diffState bounds/tags, and resumes the paused session", async () => {
+		const n = await kindServer(
+			{ name: "igouss.effect-ui-devtools", root: ".", server: devtoolsServer },
+			EffectUiInspector,
+			BACKGROUND_CONTEXT,
+		);
+		try {
+			const inspId = await n.thingIn(n.pi, "State & Diff Inspector", {});
+			const ref = await n.host.get(
+				EffectUiInspector.contract,
+				{ workspace: n.pi, thing: inspId },
+				BACKGROUND_CONTEXT,
+			);
+			try {
+				await ref.ingestWireBatch!(
+					{
+						session: "page-s:1:App",
+						app: "App",
+						batch: [
+							{ _tag: "SessionStarted", seq: 1, at: 100, session: "page-s:1:App", app: "App" },
+							{
+								_tag: "Mounted",
+								seq: 2,
+								at: 101,
+								session: "page-s:1:App",
+								path: "/App[0]",
+								instance: 0,
+								component: "App",
+								props: {},
+								model: { count: 0, label: "init" },
+								queries: {},
+								commands: [],
+								events: [],
+								adopted: false,
+								boundary: 0,
+							},
+							{
+								_tag: "Mounted",
+								seq: 3,
+								at: 102,
+								session: "page-s:1:App",
+								path: "/App[0]/Child[0]",
+								instance: 1,
+								component: "Child",
+								props: {},
+								model: { childFlag: true },
+								queries: {},
+								commands: [],
+								events: [],
+								adopted: false,
+								boundary: 0,
+							},
+							{
+								_tag: "QueryChanged",
+								seq: 4,
+								at: 103,
+								session: "page-s:1:App",
+								path: "/App[0]",
+								instance: 0,
+								component: "App",
+								name: "board",
+								result: [],
+							},
+							{
+								_tag: "Update",
+								seq: 5,
+								at: 104,
+								session: "page-s:1:App",
+								path: "/App[0]",
+								instance: 0,
+								component: "App",
+								source: { _tag: "Dispatch" },
+								message: { _tag: "Inc" },
+								model: { count: 1, label: "init" },
+								commands: [],
+								events: [],
+							},
+						],
+					},
+					BACKGROUND_CONTEXT,
+				);
+
+				// getState({ instance: 0, at: 3 }) must return instance 0's model (NOT instance 1's!).
+				const inst0At3 = await ref.getState!(
+					{ session: "page-s:1:App", instance: 0, at: 3 },
+					BACKGROUND_CONTEXT,
+				);
+				assert.deepEqual(inst0At3, { count: 0, label: "init" });
+
+				// getState({ instance: 0, at: 4 }) on a non-Model QueryChanged entry resolves instance 0's model as of seq 4.
+				const inst0At4 = await ref.getState!(
+					{ session: "page-s:1:App", instance: 0, at: 4 },
+					BACKGROUND_CONTEXT,
+				);
+				assert.deepEqual(inst0At4, { count: 0, label: "init" });
+
+				// getState({ instance: 1, at: 2 }) rejects clearly because instance 1 wasn't mounted yet.
+				await assert.rejects(
+					() => ref.getState!({ session: "page-s:1:App", instance: 1, at: 2 }, BACKGROUND_CONTEXT),
+					/No recorded Model state for Effect UI instance 1 at or before entry #2/,
+				);
+
+				// diffState on a non-Model entry (QueryChanged) rejects clearly instead of diffing against null.
+				await assert.rejects(
+					() => ref.diffState!({ session: "page-s:1:App", seq: 4 }, BACKGROUND_CONTEXT),
+					/does not carry a Model state/,
+				);
+				await assert.rejects(
+					() => ref.diffState!({ session: "page-s:1:App", seq: 5, from: 4 }, BACKGROUND_CONTEXT),
+					/does not carry a Model state/,
+				);
+				await assert.rejects(
+					() => ref.diffState!({ session: "page-s:1:App", seq: 5, from: 999 }, BACKGROUND_CONTEXT),
+					/outside the buffer/,
+				);
+
+				// Valid diffState between seq 2 and seq 5 reports only `count: 0 -> 1`.
+				const diff = await ref.diffState!(
+					{ session: "page-s:1:App", seq: 5, from: 2 },
+					BACKGROUND_CONTEXT,
+				);
+				assert.deepEqual(diff, [{ kind: "changed", path: ["count"], before: 0, after: 1 }]);
+
+				// When session A is paused and session B connects later, `resume` without `session` targets session A.
+				await ref.reportSessionMeta!(
+					{ session: "page-s:1:App", app: "App", connected: true, pausedAtSeq: 2 },
+					BACKGROUND_CONTEXT,
+				);
+				await ref.reportSessionMeta!(
+					{ session: "page-s:2:Other", app: "Other", connected: true, pausedAtSeq: null },
+					BACKGROUND_CONTEXT,
+				);
+
+				const seenControlSessions: string[] = [];
+				const subFiber = Effect.runFork(
+					subscribeEvent(EffectUiInspector.contract, { workspace: n.pi, thing: inspId }, "controlRequested").pipe(
+						Stream.runForEach((ev) =>
+							Effect.promise(async () => {
+								seenControlSessions.push(ev.session);
+								await ref.replyControlResult!(
+									{ id: ev.id, ok: true, result: { resumedRoots: 1 } },
+									BACKGROUND_CONTEXT,
+								);
+							}),
+						),
+						Effect.provideService(PiHost, n.host),
+					),
+				);
+				await new Promise((r) => setTimeout(r, 30));
+				try {
+					const reply = (await ref.requestControl!(
+						{ kind: "resume" },
+						BACKGROUND_CONTEXT,
+					)) as { readonly ok: boolean };
+					assert.equal(reply.ok, true);
+					assert.deepEqual(seenControlSessions, ["page-s:1:App"]);
+				} finally {
+					await Effect.runPromise(Fiber.interrupt(subFiber));
+				}
+			} finally {
+				ref.release();
+			}
+		} finally {
+			await n.close();
+		}
+	});
+
+	it("returns a clear control-permission error from devtools worker tools instead of TypeError when requestControl is omitted", async () => {
+		const n = await kindServer(
+			{ name: "igouss.effect-ui-devtools", root: ".", server: devtoolsServer },
+			EffectUiInspector,
+			BACKGROUND_CONTEXT,
+		);
+		const session = "01a2ca69-c182-70d2-a0ac-86c2d27d8b99" as SessionId;
+		const workerHost = createHost<PiRoamPrincipal>({
+			address: Session({ session }),
+			principal: { kind: "worker", session },
+			onError: () => {},
+		});
+		try {
+			await n.thingIn(n.pi, "ReadOnly Inspector", {});
+			const ws = await n.workspace(session);
+			const [workerUp, workerDown] = memoryLinkPair();
+			workerHost.connect(workerUp, { principal: { kind: "server" }, trusted: true }, BACKGROUND_CONTEXT);
+			n.host.accept(workerDown, { principal: { kind: "worker", session }, trusted: true }, BACKGROUND_CONTEXT);
+			await workerHost.load(
+				[
+					{
+						name: "pi.harness",
+						facet: defineFacet((host) => {
+							host.serve(KindTools, {
+								compose: (table) =>
+									new Map(
+										table.flatMap((entry) => entry.value.map((item) => [item.kind, { ...entry, value: item }])),
+									),
+							});
+						}),
+					},
+					{ name: "igouss.effect-ui-devtools", facet: devtoolsWorker },
+				],
+				BACKGROUND_CONTEXT,
+			);
+
+			const hereRef = await workerHost.get(Workspace, { workspace: ws }, BACKGROUND_CONTEXT);
+			try {
+				const toolsReg = await workerHost.registry(KindTools, BACKGROUND_CONTEXT);
+				const dtDecl = toolsReg.value.get(EffectUiInspector.name)?.value;
+				assert.ok(dtDecl !== undefined);
+				const tools = dtDecl.tools({ here: hereRef } as never);
+				const toolCtx = withChordHost(workerHost, BACKGROUND_CONTEXT);
+
+				for (const [name, args] of [
+					["show-entry", { seq: 1 }],
+					["resume", {}],
+					["dispatch", { instance: 0, messages: [{ _tag: "Ping" }] }],
+				] as const) {
+					const tool = tools.find((t) => t.name === name);
+					assert.ok(tool !== undefined, `Expected tool ${name}`);
+					const res = await tool.execute(args as never, {} as never, toolCtx);
+					assert.equal(res.isError, true, `Expected ${name} to fail cleanly without control tick`);
+					const text = (res.output ?? []).map((p) => (p.type === "text" ? p.text : "")).join("");
+					assert.match(text, /requires the "control" permission/);
+					assert.doesNotMatch(text, /is not a function/);
+				}
+			} finally {
+				hereRef.release();
+			}
+		} finally {
+			await workerHost.close(BACKGROUND_CONTEXT);
+			await n.close();
+		}
+	});
+
+	it("selectPausedSession couples session id and pausedAtSeq across preferred, fallback, and connectedOnly cases", () => {
+		const sessions = [
+			{ id: "s1", connected: false, pausedAtSeq: 3 },
+			{ id: "s2", connected: true, pausedAtSeq: 7 },
+			{ id: "s3", connected: true, pausedAtSeq: null },
+			{ id: "s4", connected: true, pausedAtSeq: 12 },
+		];
+		assert.deepEqual(selectPausedSession(sessions, { preferredSessionId: "s2" }), { id: "s2", pausedAtSeq: 7 });
+		assert.deepEqual(selectPausedSession(sessions, { preferredSessionId: "s3" }), { id: "s4", pausedAtSeq: 12 });
+		assert.deepEqual(
+			selectPausedSession(
+				[
+					{ id: "s1", connected: false, pausedAtSeq: 3 },
+					{ id: "s2", connected: true, pausedAtSeq: null },
+				],
+				{ connectedOnly: true },
+			),
+			null,
+		);
+		assert.deepEqual(
+			selectPausedSession([{ id: "s1", connected: true, pausedAtSeq: null }]),
+			null,
+		);
 	});
 });

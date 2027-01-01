@@ -80,6 +80,25 @@ export type MethodNameOf<C extends Contract> = string extends C["name"]
 		}[keyof MembersOf<Reference<C>>] &
 			string;
 
+/** Input payload type of method `M` on contract `C`. */
+export type MethodArgsOf<C extends Contract, M extends MethodNameOf<C>> = string extends C["name"]
+	? unknown
+	: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends (
+				args: infer A,
+				ctx: Context,
+			) => Promise<unknown>
+		? A
+		: unknown;
+
+/** Resolved result type of method `M` on contract `C`. */
+export type MethodResultOf<C extends Contract, M extends MethodNameOf<C>> = string extends C["name"]
+	? unknown
+	: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends (
+				...args: never[]
+			) => Promise<infer R>
+		? R
+		: unknown;
+
 /** Event member names of contract `C`. */
 export type EventNameOf<C extends Contract> = string extends C["name"]
 	? string

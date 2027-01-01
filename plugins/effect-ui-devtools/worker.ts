@@ -1,11 +1,12 @@
 // Worker facet for `igouss.effect-ui-devtools`: 12 single-scope kebab-case
-// Code Mode agent tools backed by `defineEffectTool` + `withWorkerThing`.
+// Code Mode agent tools backed by `defineEffectTool` + `callWorkerThingMethod`
+// (zero `any`, compile-time checked method signatures, automatic `forbidden` on missing ticks).
 
 import { defineFacet, type JsonValue } from "@earendil-works/pi-roam/v1";
 import { thingTools } from "@earendil-works/pi-roam/v1/worker/harness";
 import * as Schema from "effect/Schema";
 import { PiJsonValueSchema } from "../../src/schema.ts";
-import { defineEffectTool, withWorkerThing } from "../../src/worker/index.ts";
+import { callWorkerThingMethod, defineEffectTool } from "../../src/worker/index.ts";
 import {
 	CountEntriesInputSchema,
 	DiffStateInputSchema,
@@ -25,120 +26,112 @@ const AnyJsonArray = Schema.Array(PiJsonValueSchema);
 export default defineFacet((_host, self) => {
 	thingTools(self, EffectUiInspector, {
 		description: "Effect UI DevTools: inspect live Effect UI sessions, timeline entries, causal chains, state diffs, and time-travel.",
-		tools: (objects) => {
-			const call = <A>(fn: (ref: any, ctx: any) => Promise<A>) =>
-				withWorkerThing(EffectUiInspector, objects, {}, fn);
-
-			return [
-				defineEffectTool({
-					name: "list-sessions",
-					description: "List Effect UI DevTools sessions currently known to the inspector.",
-					input: EmptyInputSchema,
-					output: Schema.Array(InspectorSessionSummarySchema),
-					run: () => call((ref, ctx) => ref.listSessions({}, ctx)) as any,
+		tools: (objects) => [
+			defineEffectTool({
+				name: "list-sessions",
+				description: "List Effect UI DevTools sessions currently known to the inspector.",
+				input: EmptyInputSchema,
+				output: Schema.Array(InspectorSessionSummarySchema),
+				run: () => callWorkerThingMethod(EffectUiInspector, objects, {}, "listSessions", {}),
+			}),
+			defineEffectTool({
+				name: "list-instances",
+				description: "List mounted and historical Effect UI component instances in a session.",
+				input: OptionalSessionInputSchema,
+				output: AnyJsonArray,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "listInstances", input),
+			}),
+			defineEffectTool({
+				name: "list-entries",
+				description: "List recorded Effect UI timeline WireEntry frames with optional filtering.",
+				input: ListEntriesInputSchema,
+				output: AnyJsonArray,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "listEntries", input),
+			}),
+			defineEffectTool({
+				name: "count-entries",
+				description: "Count recorded Effect UI timeline entries by category.",
+				input: CountEntriesInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "countEntries", input),
+			}),
+			defineEffectTool({
+				name: "get-entry",
+				description: "Fetch a single WireEntry by seq, optionally drilling down by JSON path.",
+				input: GetEntryInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "getEntry", input),
+			}),
+			defineEffectTool({
+				name: "get-chain",
+				description: "Return the causal chain (back and forward links) for a timeline entry seq.",
+				input: GetChainInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "getChain", input),
+			}),
+			defineEffectTool({
+				name: "get-state",
+				description: "Inspect an Effect UI instance's Model state (latest or at a given seq).",
+				input: GetStateInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "getState", input),
+			}),
+			defineEffectTool({
+				name: "diff-state",
+				description: "Compute the Model diff at timeline entry seq (against its previous entry or `from`).",
+				input: DiffStateInputSchema,
+				output: AnyJsonArray,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "diffState", input),
+			}),
+			defineEffectTool({
+				name: "find-instances",
+				description: "Find Effect UI component instances matching a name or path substring.",
+				input: FindInstancesInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "findInstances", input),
+			}),
+			defineEffectTool({
+				name: "show-entry",
+				description: "Time-travel pause the connected browser page at timeline entry seq.",
+				input: Schema.Struct({
+					session: Schema.optional(Schema.String),
+					seq: Schema.Number,
 				}),
-				defineEffectTool({
-					name: "list-instances",
-					description: "List mounted and historical Effect UI component instances in a session.",
-					input: OptionalSessionInputSchema,
-					output: AnyJsonArray,
-					run: (input) => call((ref, ctx) => ref.listInstances(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "list-entries",
-					description: "List recorded Effect UI timeline WireEntry frames with optional filtering.",
-					input: ListEntriesInputSchema,
-					output: AnyJsonArray,
-					run: (input) => call((ref, ctx) => ref.listEntries(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "count-entries",
-					description: "Count recorded Effect UI timeline entries by category.",
-					input: CountEntriesInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) => call((ref, ctx) => ref.countEntries(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "get-entry",
-					description: "Fetch a single WireEntry by seq, optionally drilling down by JSON path.",
-					input: GetEntryInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) => call((ref, ctx) => ref.getEntry(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "get-chain",
-					description: "Return the causal chain (back and forward links) for a timeline entry seq.",
-					input: GetChainInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) => call((ref, ctx) => ref.getChain(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "get-state",
-					description: "Inspect an Effect UI instance's Model state (latest or at a given seq).",
-					input: GetStateInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) => call((ref, ctx) => ref.getState(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "diff-state",
-					description: "Compute the Model diff at timeline entry seq (against its previous entry or `from`).",
-					input: DiffStateInputSchema,
-					output: AnyJsonArray,
-					run: (input) => call((ref, ctx) => ref.diffState(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "find-instances",
-					description: "Find Effect UI component instances matching a name or path substring.",
-					input: FindInstancesInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) => call((ref, ctx) => ref.findInstances(input, ctx)),
-				}),
-				defineEffectTool({
-					name: "show-entry",
-					description: "Time-travel pause the connected browser page at timeline entry seq.",
-					input: Schema.Struct({
-						session: Schema.optional(Schema.String),
-						seq: Schema.Number,
+				output: PiJsonValueSchema,
+				run: (input) =>
+					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
+						...input,
+						kind: "show-entry" as const,
 					}),
-					output: PiJsonValueSchema,
-					run: (input) =>
-						call((ref, ctx) =>
-							ref.requestControl({ ...input, kind: "show-entry" as const }, ctx),
-						),
-				}),
-				defineEffectTool({
-					name: "resume",
-					description: "Resume live rendering on a time-travel-paused browser page.",
-					input: OptionalSessionInputSchema,
-					output: PiJsonValueSchema,
-					run: (input) =>
-						call((ref, ctx) =>
-							ref.requestControl({ ...input, kind: "resume" as const }, ctx),
-						),
-				}),
-				defineEffectTool({
-					name: "dispatch",
-					description: "Dispatch messages to a mounted Effect UI instance (requires dispatchAllowed in settings).",
-					input: Schema.Struct({
-						session: Schema.optional(Schema.String),
-						instance: Schema.Number,
-						messages: Schema.Array(PiJsonValueSchema),
+			}),
+			defineEffectTool({
+				name: "resume",
+				description: "Resume live rendering on a time-travel-paused browser page.",
+				input: OptionalSessionInputSchema,
+				output: PiJsonValueSchema,
+				run: (input) =>
+					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
+						...input,
+						kind: "resume" as const,
 					}),
-					output: PiJsonValueSchema,
-					run: (input) =>
-						call((ref, ctx) =>
-							ref.requestControl(
-								{
-									...(input.session !== undefined ? { session: input.session } : {}),
-									kind: "dispatch" as const,
-									instance: input.instance,
-									messages: input.messages as JsonValue[],
-								},
-								ctx,
-							),
-						),
+			}),
+			defineEffectTool({
+				name: "dispatch",
+				description: "Dispatch messages to a mounted Effect UI instance (requires dispatchAllowed in settings).",
+				input: Schema.Struct({
+					session: Schema.optional(Schema.String),
+					instance: Schema.Number,
+					messages: Schema.Array(PiJsonValueSchema),
 				}),
-			];
-		},
+				output: PiJsonValueSchema,
+				run: (input) =>
+					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
+						...(input.session !== undefined ? { session: input.session } : {}),
+						kind: "dispatch" as const,
+						instance: input.instance,
+						messages: input.messages as JsonValue[],
+					}),
+			}),
+		],
 	});
 });

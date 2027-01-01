@@ -42,6 +42,7 @@ import {
 	EffectUiInspector,
 	type InspectorConfig,
 	type InspectorControlRequest,
+	selectPausedSession,
 } from "./contract.ts";
 
 const MAX_BUFFER = 500;
@@ -81,7 +82,6 @@ interface IslandSessionState {
 	readonly pendingWire: MessageLog.WireEntry[];
 	readonly messageLog: MessageLog.MessageLog;
 	readonly controllablesBridge: BrowserHost.Controllables;
-	pausedAtSeq: number | null;
 	disposed: boolean;
 }
 
@@ -97,6 +97,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	const pageId = `page-${Math.random().toString(36).slice(2, 8)}`;
 
 	const islandSessions = new Map<string, IslandSessionState>();
+	const pausedAtBySession = new Map<string, number | null>();
 	let nextIslandSeq = 0;
 
 	let inspectorParams: { readonly workspace: WorkspaceId; readonly thing: ThingId } | undefined;
@@ -183,15 +184,44 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		for (const st of islandSessions.values()) flushIsland(st);
 	};
 
+	const getPausedAtSeq = (st: IslandSessionState): number | null =>
+		pausedAtBySession.get(st.sessionId) ?? null;
+
 	const reportMeta = (st: IslandSessionState, isConnected: boolean) => {
 		if (!connected || inspectorParams === undefined) return;
 		void runInspectorCall("reportSessionMeta", {
 			session: st.sessionId,
 			app: st.app,
 			connected: isConnected,
-			pausedAtSeq: st.pausedAtSeq,
+			pausedAtSeq: getPausedAtSeq(st),
 			webMcpRegistered,
 		});
+	};
+
+	const setIslandPausedAt = (st: IslandSessionState, seq: number | null) => {
+		pausedAtBySession.set(st.sessionId, seq);
+		reportMeta(st, true);
+	};
+
+	const pauseIslandAt = async (st: IslandSessionState, targetSeq: number): Promise<number> => {
+		const lookup = stateAtSeqFor(st, targetSeq);
+		let paused = 0;
+		for (const root of st.controllables) {
+			await Effect.runPromise(root.pause(lookup));
+			paused += 1;
+		}
+		setIslandPausedAt(st, targetSeq);
+		return paused;
+	};
+
+	const resumeIsland = async (st: IslandSessionState): Promise<number> => {
+		let resumed = 0;
+		for (const root of st.controllables) {
+			await Effect.runPromise(root.resume);
+			resumed += 1;
+		}
+		setIslandPausedAt(st, null);
+		return resumed;
 	};
 
 	const createIslandState = (sessionId: string, app: string): IslandSessionState => {
@@ -216,7 +246,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					};
 				},
 			},
-			pausedAtSeq: null,
 			disposed: false,
 		};
 
@@ -255,6 +284,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 		(state as { messageLog: MessageLog.MessageLog }).messageLog = messageLog;
 		islandSessions.set(sessionId, state);
+		pausedAtBySession.set(sessionId, null);
 		reportMeta(state, true);
 		return state;
 	};
@@ -263,6 +293,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		if (st.disposed) return;
 		st.disposed = true;
 		islandSessions.delete(st.sessionId);
+		pausedAtBySession.delete(st.sessionId);
 		if (connected && inspectorParams !== undefined) {
 			void runInspectorCall("reportSessionMeta", {
 				session: st.sessionId,
@@ -318,26 +349,13 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					await reply(false, undefined, "show-entry requires numeric seq");
 					return;
 				}
-				const lookup = stateAtSeqFor(target, targetSeq);
-				let paused = 0;
-				for (const root of target.controllables) {
-					await Effect.runPromise(root.pause(lookup));
-					paused += 1;
-				}
-				target.pausedAtSeq = targetSeq;
-				reportMeta(target, true);
+				const paused = await pauseIslandAt(target, targetSeq);
 				await reply(true, { pausedRoots: paused, seq: targetSeq });
 				return;
 			}
 
 			if (req.kind === "resume") {
-				let resumed = 0;
-				for (const root of target.controllables) {
-					await Effect.runPromise(root.resume);
-					resumed += 1;
-				}
-				target.pausedAtSeq = null;
-				reportMeta(target, true);
+				const resumed = await resumeIsland(target);
 				await reply(true, { resumedRoots: resumed });
 				return;
 			}
@@ -416,7 +434,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					session: s.sessionId,
 					app: s.app,
 					bufferedEntries: s.rawHistory.length,
-					pausedAtSeq: s.pausedAtSeq,
+					pausedAtSeq: getPausedAtSeq(s),
 				})),
 		});
 		reg({
@@ -432,9 +450,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
 				if (target === undefined) throw new Error("No mounted Effect UI island session found");
 				const seq = Number(args.seq);
-				const lookup = stateAtSeqFor(target, seq);
-				for (const root of target.controllables) await Effect.runPromise(root.pause(lookup));
-				target.pausedAtSeq = seq;
+				await pauseIslandAt(target, seq);
 				return { ok: true, session: target.sessionId, seq };
 			},
 		});
@@ -447,10 +463,20 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				additionalProperties: false,
 			},
 			execute: async (args) => {
-				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
+				const requested = typeof args.session === "string" ? args.session : undefined;
+				const pausedId =
+					requested === undefined
+						? selectPausedSession(
+								[...islandSessions.values()].map((s) => ({
+									id: s.sessionId,
+									connected: true,
+									pausedAtSeq: getPausedAtSeq(s),
+								})),
+							)?.id
+						: undefined;
+				const target = pickTarget(requested ?? pausedId);
 				if (target === undefined) throw new Error("No mounted Effect UI island session found");
-				for (const root of target.controllables) await Effect.runPromise(root.resume);
-				target.pausedAtSeq = null;
+				await resumeIsland(target);
 				return { ok: true, session: target.sessionId };
 			},
 		});

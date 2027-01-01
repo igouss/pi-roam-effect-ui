@@ -32,6 +32,7 @@ import {
 	InspectorConfigSchema,
 	InspectorControlResultSchema,
 	InspectorView,
+	selectPausedSession,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -383,12 +384,13 @@ const InspectorScreen = Html.component({
 				failed: (err) =>
 					h.div.class("eui-notice").attr("data-tone", "negative").children(err.message),
 				ready: (snap) => {
-					const { sessions, pausedAtSeq, config } = snap.data;
+					const { sessions, config } = snap.data;
 					const canControl = snap.can.control === true;
 					const activeSession =
 						model.selectedSession !== null && sessions.some((s) => s.id === model.selectedSession)
 							? model.selectedSession
 							: (sessions.find((s) => s.connected)?.id ?? sessions[0]?.id ?? null);
+					const pausedTarget = selectPausedSession(sessions, { preferredSessionId: activeSession });
 
 					return h.div.class("eui-stack").attr("data-gap", "md").children(
 						h.section.class("eui-card eui-stack").attr("data-gap", "sm").children(
@@ -433,19 +435,14 @@ const InspectorScreen = Html.component({
 												)
 												.children(config.dispatchAllowed ? "Dispatch: Allowed" : "Dispatch: Off")
 										: null,
-									pausedAtSeq !== null && canControl
+									pausedTarget !== null && canControl
 										? h.button
 												.class("eui-btn")
 												.attr("data-hierarchy", "primary")
 												.attr("data-size", "sm")
 												.attr("type", "button")
-												.on(
-													"click",
-													ScreenMessage.Resume(
-														activeSession !== null ? { session: activeSession } : {},
-													),
-												)
-												.children(`Resume live (paused at #${String(pausedAtSeq)})`)
+												.on("click", ScreenMessage.Resume({ session: pausedTarget.id }))
+												.children(`Resume live (paused at #${String(pausedTarget.pausedAtSeq)})`)
 										: null,
 								),
 							),

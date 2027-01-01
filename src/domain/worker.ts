@@ -12,7 +12,12 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
-import { defineEffectTool, PiWorker, withWorkerThing } from "../worker/index.ts";
+import {
+	callWorkerThingMethod,
+	defineEffectTool,
+	PiWorker,
+	readWorkerThingState,
+} from "../worker/index.ts";
 import type { DomainThing } from "./types.ts";
 
 const toKebabCase = (name: string): string =>
@@ -119,22 +124,14 @@ export function domainThingTools(
 						input,
 						output: viewMeta.stateSchema,
 						run: (args) =>
-							withWorkerThing(
+							readWorkerThingState(
 								domainThing,
 								objects,
 								{
 									thing: args.thing as ThingId | undefined,
 									workspace: args.workspace as WorkspaceId | undefined,
 								},
-								async (ref) => {
-									const member = (ref as unknown as Readonly<Record<string, { readonly value: unknown } | undefined>>)[
-										viewKey
-									];
-									if (member === undefined) {
-										throw new Error(`View "${viewKey}" is not granted`);
-									}
-									return member.value;
-								},
+								viewKey as never,
 							),
 					}),
 				);
@@ -161,20 +158,15 @@ export function domainThingTools(
 						output: cmdMeta.outcomeSchema,
 						run: (rawArgs) => {
 							const { thing, workspace, ...cmdArgs } = rawArgs as Record<string, unknown>;
-							return withWorkerThing(
+							return callWorkerThingMethod(
 								domainThing,
 								objects,
 								{
 									thing: thing as ThingId | undefined,
 									workspace: workspace as WorkspaceId | undefined,
 								},
-								async (ref, ctx) => {
-									const fn = (ref as unknown as Readonly<Record<string, unknown>>)[cmdMeta.methodName];
-									if (typeof fn !== "function") {
-										throw new Error(`Command "${cmdTag}" is not granted`);
-									}
-									return (fn as (a: unknown, c: typeof ctx) => Promise<unknown>)(cmdArgs, ctx);
-								},
+								cmdMeta.methodName as never,
+								cmdArgs as never,
 							);
 						},
 					}),

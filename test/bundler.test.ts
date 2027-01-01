@@ -152,6 +152,43 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 					`${f}: silent Effect.catchCause(() => Effect.void) swallows errors and defects; inspect Cause and report unexpected failures`,
 				);
 			}
+
+			// 6. Never erase Chord optional tick-gated reference methods via `ref: any` in plugins/examples.
+			if (f.startsWith("plugins/") || f.startsWith("examples/")) {
+				assert.equal(
+					/\bref\s*:\s*any\b/.test(codeOnly),
+					false,
+					`${f}: typing Chord Reference as \`ref: any\` erases tick-gated optional methods; use callWorkerThingMethod / readWorkerThingState or typed Reference<C>`,
+				);
+			}
+
+			// 7. Never cast arbitrary WireEntry values with `as { readonly model?: ... }` in plugins;
+			//    narrow via `isStateWireEntry` / `StateWireEntry`.
+			if (f.startsWith("plugins/")) {
+				assert.equal(
+					/as\s*\{\s*readonly\s+model\s*\?:/.test(codeOnly),
+					false,
+					`${f}: unchecked \`as { readonly model?: ... }\` cast on WireEntry is forbidden; narrow via StateWireEntry / isStateWireEntry`,
+				);
+			}
+
+			// 8. Browser sink must never mutate `.pausedAtSeq =` directly; use atomic pauseIslandAt / resumeIsland.
+			if (f === "plugins/effect-ui-devtools/browser-sink.ts") {
+				assert.equal(
+					/\.pausedAtSeq\s*=/.test(codeOnly),
+					false,
+					`${f}: direct .pausedAtSeq assignment can desync local pause state from reportMeta; use atomic pauseIslandAt / resumeIsland`,
+				);
+			}
+
+			// 9. Inspector web view must derive pause UI from coupled `selectPausedSession` rather than detached `snap.data.pausedAtSeq`.
+			if (f === "plugins/effect-ui-devtools/web.ts") {
+				assert.equal(
+					/\bpausedAtSeq\s*(?:,|})/.test(codeOnly),
+					false,
+					`${f}: destructuring detached global pausedAtSeq risks resuming the wrong session; use selectPausedSession(sessions, ...)`,
+				);
+			}
 		}
 	});
 
