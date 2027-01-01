@@ -56,6 +56,7 @@
           devtoolsPkg = unpack "node_modules/@effect/ui-devtools" "effect-ui-devtools";
           domainPkg = unpack "node_modules/@alchemy.run/domain" "alchemy-domain";
           extraRm = [
+            "AGENTS.md"
             "test"
             "docs"
             "domain"

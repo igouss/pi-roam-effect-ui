@@ -1,122 +1,187 @@
-// Headless Effect UI testing harness (`igouss-effect-ui/testing`).
-// Provides `makeTestPiLayer`, `makeTestPiChord`, mock platform services, and
-// re-exports zero-mock `makeDomainTestHarness` & `makeDomainWebTestLayer`.
+// Minimal testing helpers delegating to Effect UI's native `HtmlScene` / `TestQuery`
+// and Pi Roam's native `kindServer` / `withChordHost` — zero handwritten Chord mocks!
 
-import * as Context from "effect/Context";
+import type { Language, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import type { Links, PageSlot, SlotHandle, SlotValue } from "@earendil-works/pi-roam/v1/web";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Scheduler from "effect/Scheduler";
-import * as Scope from "effect/Scope";
-import * as HtmlLocator from "effect/ui/html/testing/HtmlLocator";
-import * as HtmlScene from "effect/ui/html/testing/HtmlScene";
 import * as Query from "effect/ui/Query";
-import * as Scene from "effect/ui/testing/Scene";
-import * as Story from "effect/ui/testing/Story";
-import * as TestQuery from "effect/ui/testing/TestQuery";
-import type { IslandServices } from "../platform.ts";
-import { createPortalRegistry, PortalRegistryLayer } from "../portal.ts";
-import { StandardQueriesLayer } from "../query.ts";
-import { ExtraStandardQueriesLayer } from "../query-lists.ts";
-import { PiQueryConnectivityLive } from "../services/connection.ts";
-import { PiHostLayer } from "../services/host.ts";
-import { modifyState } from "../state.ts";
-import { makeTestPiChord, type TestPiChord } from "./mock-chord.ts";
 import {
-	makeTestPiConnection,
-	makeTestPiHost,
-	makeTestPiTheme,
-	type TestPiConnection,
-	type TestPiHost,
-	type TestPiTheme,
-} from "./mock-host.ts";
+	type DomainExecutionResult,
+	type DomainStoreSnapshot,
+	executeDomainCommand,
+	foldViewEvents,
+} from "../domain/execute.ts";
 import {
-	makeTestLogging,
-	makeTestPiI18n,
-	makeTestPiLinks,
-	makeTestPiPaneVisibility,
-	makeTestPiRoute,
-	makeTestPiSlots,
-	makeTestPiViewport,
-	type TestLogging,
-	type TestPiI18n,
-	type TestPiLinks,
-	type TestPiPaneVisibility,
-	type TestPiRoute,
-	type TestPiSlots,
-	type TestPiViewport,
-} from "./mock-services.ts";
+	CurrentThingCall,
+	type DomainThing,
+	type ThingCallInfo,
+} from "../domain/types.ts";
+import { PiLanguageAtom } from "../web/host-tier.ts";
+import { PiPage, type PiPageService } from "../web/page.ts";
+import { makePortalRegistry, PortalRegistry } from "../web/portal.ts";
 
-export { HtmlLocator, HtmlScene, Scene, Story, TestQuery };
-export {
-	type DomainTestHarness,
-	type DomainTestHarnessOptions,
-	makeDomainTestHarness,
-	makeDomainWebTestLayer,
-} from "./domain-harness.ts";
-export {
-	makeTestPiChord,
-	type TestMethodHandler,
-	type TestPiChord,
-} from "./mock-chord.ts";
-export {
-	makeTestPiConnection,
-	makeTestPiHost,
-	makeTestPiTheme,
-	type TestPiConnection,
-	type TestPiHost,
-	type TestPiTheme,
-} from "./mock-host.ts";
-export {
-	makeTestLogging,
-	makeTestPiI18n,
-	makeTestPiLinks,
-	makeTestPiPaneVisibility,
-	makeTestPiRoute,
-	makeTestPiSlots,
-	makeTestPiViewport,
-	type TestLogging,
-	type TestPiI18n,
-	type TestPiLinks,
-	type TestPiPaneVisibility,
-	type TestPiRoute,
-	type TestPiSlots,
-	type TestPiViewport,
-} from "./mock-services.ts";
+export { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+export { Locator, Scene, Story, TestHost, TestQuery } from "effect/ui/testing";
 
-export interface TestPiLayerResult {
-	readonly host: TestPiHost;
-	readonly chord: TestPiChord;
-	readonly links: TestPiLinks;
-	readonly slots: TestPiSlots;
-	readonly i18n: TestPiI18n;
-	readonly route: TestPiRoute<unknown>;
-	readonly viewport: TestPiViewport;
-	readonly paneVisibility: TestPiPaneVisibility;
-	readonly connection: TestPiConnection;
-	readonly theme: TestPiTheme;
-	readonly logging: TestLogging;
-	readonly portals: ReturnType<typeof createPortalRegistry>;
-	readonly atomRegistry: AtomRegistry.AtomRegistry;
-	readonly queryCache: Context.Service.Shape<typeof Query.Cache>;
-	readonly layer: Layer.Layer<IslandServices>;
-	readonly dispose: () => void;
+/** Pure zero-mock in-memory test harness for a `DomainThing`. */
+export function makeDomainTestHarness(
+	domainThing: DomainThing,
+	options?: {
+		readonly workspace?: WorkspaceId | undefined;
+		readonly thing?: ThingId | undefined;
+		readonly input?: unknown;
+		readonly nowUtc?: number | undefined;
+	},
+) {
+	const { aggregate, idField, views, initialEvents, commandMeta, storeVersion } = domainThing.domain;
+	const workspace = (options?.workspace ?? "ws-test") as WorkspaceId;
+	const thing = (options?.thing ?? "thing-test") as ThingId;
+	const startNow = options?.nowUtc ?? 1_700_000_000_000;
+
+	const seedEvents =
+		initialEvents !== undefined && options?.input !== undefined ? initialEvents(thing, options.input) : [];
+	let initState = aggregate.definition.initial;
+	for (const ev of seedEvents) {
+		const evolve = aggregate.definition.evolve[ev._tag];
+		if (evolve !== undefined) initState = evolve(initState, ev);
+	}
+	const initViews: Record<string, unknown> = {};
+	for (const [k, viewCls] of Object.entries(views)) {
+		initViews[k] = foldViewEvents(aggregate, viewCls, viewCls.definition.initial, seedEvents, thing, 0, startNow);
+	}
+
+	let snapshot: DomainStoreSnapshot = {
+		storeVersion,
+		version: seedEvents.length,
+		state: initState,
+		views: initViews,
+	};
+
+	const committedEvents: Array<{ readonly _tag: string }> = [...seedEvents];
+
+	return {
+		get snapshot(): DomainStoreSnapshot {
+			return snapshot;
+		},
+		get state(): unknown {
+			return snapshot.state;
+		},
+		get version(): number {
+			return snapshot.version;
+		},
+		view<K extends string>(key: K): unknown {
+			return snapshot.views[key];
+		},
+		get events(): ReadonlyArray<{ readonly _tag: string }> {
+			return committedEvents;
+		},
+		async dispatch(
+			commandTag: string,
+			args: Record<string, unknown>,
+			callOverrides?: Partial<ThingCallInfo>,
+		): Promise<DomainExecutionResult> {
+			const meta = commandMeta.get(commandTag);
+			if (meta === undefined) {
+				throw new Error(`Unknown command "${commandTag}" on "${domainThing.domain.name}"`);
+			}
+			const nowUtc = callOverrides?.nowUtc ?? startNow;
+			const callInfo: ThingCallInfo = {
+				workspace,
+				thing,
+				callerKind: callOverrides?.callerKind ?? "person",
+				...(callOverrides?.person !== undefined ? { person: callOverrides.person } : {}),
+				nowUtc,
+			};
+			const cmdInstance = new meta.cls({ ...args, [idField]: thing });
+			const result = await Effect.runPromise(
+				executeDomainCommand<CurrentThingCall>(
+					aggregate,
+					views,
+					snapshot,
+					meta.cls,
+					cmdInstance,
+					thing,
+					nowUtc,
+				).pipe(Effect.provideService(CurrentThingCall, callInfo)),
+			);
+			if (result._tag === "Accepted") {
+				snapshot = {
+					storeVersion: snapshot.storeVersion,
+					version: result.version,
+					state: result.state,
+					views: result.views,
+				};
+				committedEvents.push(...result.events);
+			}
+			return result;
+		},
+	};
 }
 
-export interface TestPiLayerOptions {
-	readonly initialLanguage?: string | undefined;
-	readonly initialNarrow?: boolean | undefined;
-	readonly initialPaneShown?: boolean | undefined;
-	readonly initialRoute?: unknown;
-	readonly initialConnection?: "connecting" | "connected" | "waiting" | undefined;
-	readonly initialThemeMode?: "light" | "dark" | undefined;
-}
+/**
+ * Minimal Effect UI test Layer providing `AtomRegistry`, `Query.Cache`,
+ * `Reactivity`, `PiPage`, `PortalRegistry`, and Node-safe `MixedScheduler` for
+ * headless `HtmlScene` + `TestQuery` component tests.
+ */
+export function makeTestPiLayer(options?: {
+	readonly language?: Language | undefined;
+	readonly links?: Partial<Links> | undefined;
+}) {
+	const registry = AtomRegistry.make();
+	if (options?.language !== undefined) registry.set(PiLanguageAtom, options.language);
 
-export function makeTestPiLayer(options?: TestPiLayerOptions): TestPiLayerResult {
-	// TODO
-}
+	const slots = new Map<string, { value: SlotValue; listeners: Set<() => void> }>();
+	const pageService: PiPageService = {
+		links: {
+			href: options?.links?.href ?? (() => "#"),
+			open: options?.links?.open ?? (() => {}),
+			replace: options?.links?.replace ?? (() => {}),
+		} as Links,
+		route: undefined,
+		slot: <T extends SlotValue>(slotDef: PageSlot<T>, part = ""): SlotHandle<T> => {
+			const key = `${slotDef.name}:${part}`;
+			let entry = slots.get(key);
+			if (entry === undefined) {
+				entry = { value: slotDef.initial, listeners: new Set() };
+				slots.set(key, entry);
+			}
+			return {
+				ready: () => true,
+				read: () => entry!.value as T,
+				set: (next) => {
+					const val = typeof next === "function" ? (next as (b: T) => T)(entry!.value as T) : next;
+					entry!.value = val;
+					for (const l of entry!.listeners) l();
+					return true;
+				},
+				subscribe: (fn) => {
+					entry!.listeners.add(fn);
+					return () => {
+						entry!.listeners.delete(fn);
+					};
+				},
+				remove: () => {
+					entry!.value = slotDef.initial;
+					for (const l of entry!.listeners) l();
+				},
+			};
+		},
+	};
 
-/** Helper to avoid unused warning in consumers importing `modifyState`. */
-export { modifyState };
+	const cacheLayer = Query.layer({ idleTimeToLive: "0 millis" }).pipe(
+		Layer.provideMerge(Reactivity.layer),
+		Layer.provide(Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler())),
+	);
+
+	return Layer.mergeAll(
+		Layer.succeed(AtomRegistry.AtomRegistry, registry),
+		Layer.succeed(PiPage, pageService),
+		Layer.succeed(PortalRegistry, makePortalRegistry()),
+		Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler()),
+		cacheLayer,
+	);
+}

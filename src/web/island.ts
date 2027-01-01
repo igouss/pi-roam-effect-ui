@@ -1,0 +1,324 @@
+// Universal React <-> Effect UI boundary: `<EffectIsland />` and `effectView(...)`.
+// Plugs directly into Pi Roam's native `thingPage`, `workspaceView`, `appView`,
+// `PiSettings`, `requestForm`, `ToolCards`, etc. — pure `.ts`, zero JSX, zero
+// consumer `react` imports, React 19 `<StrictMode>` safe.
+
+import { BACKGROUND_CONTEXT, type Host, type PiRoamPrincipal, reportError } from "@earendil-works/pi-roam/v1";
+import {
+	type Command as PiCommand,
+	type CommandResult,
+	createPortal,
+	useCommand,
+	useHost,
+	useLinks,
+	useRegistry,
+	type ViewRoute,
+} from "@earendil-works/pi-roam/v1/web";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Scheduler from "effect/Scheduler";
+import * as Scope from "effect/Scope";
+import * as Component from "effect/ui/Component";
+import * as BrowserHost from "effect/ui/html/BrowserHost";
+import * as MessageLog from "effect/ui/MessageLog";
+import type * as Renderer from "effect/ui/Renderer";
+import {
+	createElement,
+	type FunctionComponent,
+	Fragment,
+	type ReactNode,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
+import { EffectUiHost } from "../../plugins/effect-ui/contract.web.ts";
+import { type HostTier, type HostTierServices, NOOP_CONTROLLABLES } from "./host-tier.ts";
+import { makePiPageService, PiPage } from "./page.ts";
+import { makePortalRegistry, type PortalEntry, PortalRegistry } from "./portal.ts";
+
+/** Services available inside every mounted Effect UI island. */
+export type IslandServices = HostTierServices | PiPage | PortalRegistry;
+
+/** Any HTML-mountable Effect UI component (supports `Msg = never` as well as concrete message unions). */
+export interface AnyMountableComponent {
+	readonly [Component.TypeId]: unknown;
+	readonly name?: string;
+}
+
+export type ComponentPropsOf<C> = C extends Component.Members<any, infer P, any, any, any, any, any, any>
+	? P
+	: Record<string, unknown>;
+export type ComponentMsgOf<C> = C extends Component.Members<any, any, any, infer M, any, any, any, any> ? M : unknown;
+export type ComponentEventsOf<C> = C extends Component.Members<any, any, any, any, infer E, any, any, any> ? E : unknown;
+
+/** Declarative ⌘K Pi Roam command bound to an Effect UI island message. */
+export interface IslandCommand<A = unknown, Msg = unknown> {
+	readonly command: PiCommand<A>;
+	readonly message: Msg | ((args: A) => Msg);
+}
+
+/** Optional extra Layer provided on top of `IslandServices` for an island. */
+// biome-ignore lint/suspicious/noExplicitAny: extra consumer layers have arbitrary service outputs
+export type IslandExtraLayer = Layer.Layer<any, any, any>;
+
+export interface EffectIslandProps<Props = Record<string, unknown>, Events = unknown, Msg = unknown> {
+	readonly component: AnyMountableComponent;
+	readonly props: Props;
+	readonly layer?: IslandExtraLayer | undefined;
+	/** Set `false` to exclude this island from `MessageLog` and `Controllables` (e.g., DevTools UI). */
+	readonly inspect?: boolean | undefined;
+	/** Optional explicit `HostTier` override (used in headless tests). */
+	readonly tier?: HostTier | undefined;
+	readonly route?: ViewRoute<unknown> | undefined;
+	readonly onEmit?: ((event: Events) => void) | undefined;
+	readonly className?: string | undefined;
+	readonly unavailableFallback?: ReactNode;
+	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous command bindings
+	readonly commands?: ReadonlyArray<IslandCommand<any, Msg>> | undefined;
+}
+
+const isNodeEnvironment = (): boolean =>
+	typeof globalThis.process !== "undefined" && typeof globalThis.process.versions?.node === "string";
+
+function IslandCommandBinder<A, Msg>({
+	binding,
+	send,
+}: {
+	readonly binding: IslandCommand<A, Msg>;
+	readonly send: (msg: unknown) => void;
+}) {
+	useCommand(binding.command, (args: A): CommandResult => {
+		const m = binding.message;
+		send(typeof m === "function" ? (m as (a: A) => Msg)(args) : m);
+	});
+	return null;
+}
+
+const EMPTY_PORTALS: readonly PortalEntry[] = [];
+
+/**
+ * React boundary mounting an Effect UI `Html.component(...)` inside Pi Roam.
+ * Always passes `{ head: false, key: reactUseId }` to `BrowserHost.mountEffect`
+ * and shares the page's single `HostTier` (`Query.Cache`, `AtomRegistry`, `PiHost`).
+ */
+export function EffectIsland<Props = Record<string, unknown>, Events = unknown, Msg = unknown>(
+	islandProps: EffectIslandProps<Props, Events, Msg>,
+): ReactNode {
+	const host = useHost() as unknown as Host<PiRoamPrincipal>;
+	const provider = useRegistry(EffectUiHost);
+	const [resolvedTier, setResolvedTier] = useState<HostTier | undefined>(undefined);
+
+	useEffect(() => {
+		if (islandProps.tier !== undefined || provider === undefined) return;
+		setResolvedTier(provider.tierFor(host));
+	}, [islandProps.tier, provider, host]);
+
+	const tier = islandProps.tier ?? resolvedTier;
+	const links = useLinks();
+	const reactId = useId();
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const rootRef = useRef<Renderer.Root<unknown, unknown, unknown> | undefined>(undefined);
+	const mountedPropsRef = useRef<unknown>(islandProps.props);
+	const latestLinksRef = useRef(links);
+	const latestRouteRef = useRef(islandProps.route);
+	const latestOnEmitRef = useRef(islandProps.onEmit);
+
+	useLayoutEffect(() => {
+		latestLinksRef.current = links;
+		latestRouteRef.current = islandProps.route;
+		latestOnEmitRef.current = islandProps.onEmit;
+	}, [links, islandProps.route, islandProps.onEmit]);
+
+	const portalRegistry = useMemo(() => makePortalRegistry(), []);
+	const portals = useSyncExternalStore(
+		portalRegistry.subscribe,
+		portalRegistry.snapshot,
+		() => EMPTY_PORTALS,
+	);
+
+	// Mount / unmount the Effect UI root cleanly inside a child Scope (React 19 StrictMode safe).
+	useEffect(() => {
+		const container = containerRef.current;
+		if (container === null || tier === undefined) return;
+
+		const islandScope = Scope.makeUnsafe();
+		const piPage = makePiPageService(
+			host,
+			() => latestLinksRef.current,
+			() => latestRouteRef.current,
+		);
+
+		const baseLayer = Layer.mergeAll(
+			tier.layer,
+			Layer.succeed(PiPage, piPage),
+			Layer.succeed(PortalRegistry, portalRegistry),
+		);
+		const fullLayer =
+			islandProps.layer !== undefined
+				? Layer.provideMerge(islandProps.layer, baseLayer)
+				: baseLayer;
+
+		const providedComponent = Component.provide(islandProps.component as never, [fullLayer as never]);
+		const inspect = islandProps.inspect !== false;
+
+		let mountEffect: Effect.Effect<Renderer.Root<unknown, unknown, unknown>, unknown, unknown> =
+			BrowserHost.mountEffect(
+				providedComponent as never,
+				mountedPropsRef.current as never,
+				container,
+				{
+					head: false,
+					key: reactId,
+					onEmit: (ev: unknown) => latestOnEmitRef.current?.(ev as Events),
+				},
+			).pipe(
+				Effect.provideService(
+					MessageLog.MessageLog,
+					inspect ? tier.debugSlot.messageLog : MessageLog.noop,
+				),
+				Effect.provideService(
+					BrowserHost.Controllables,
+					inspect ? tier.debugSlot.controllables : NOOP_CONTROLLABLES,
+				),
+			) as unknown as Effect.Effect<Renderer.Root<unknown, unknown, unknown>, unknown, unknown>;
+
+		if (isNodeEnvironment()) {
+			mountEffect = mountEffect.pipe(
+				Effect.provideService(Scheduler.Scheduler, new Scheduler.MixedScheduler()),
+			);
+		}
+
+		let cancelled = false;
+		let root: Renderer.Root<unknown, unknown, unknown> | undefined;
+
+		void Effect.runPromise(
+			mountEffect.pipe(Effect.provideService(Scope.Scope, islandScope)) as Effect.Effect<
+				Renderer.Root<unknown, unknown, unknown>,
+				unknown,
+				never
+			>,
+		)
+			.then((mounted) => {
+				if (cancelled) return;
+				root = mounted;
+				rootRef.current = mounted;
+				mounted.setProps(mountedPropsRef.current);
+			})
+			.catch((err) => {
+				if (!cancelled) reportError("effect-ui: mountEffect failed", err, BACKGROUND_CONTEXT);
+			});
+
+		return () => {
+			cancelled = true;
+			if (rootRef.current === root) rootRef.current = undefined;
+			void Effect.runPromise(Scope.close(islandScope, Exit.void));
+		};
+	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);
+
+	// Forward reactive prop updates without remounting the island.
+	useEffect(() => {
+		mountedPropsRef.current = islandProps.props;
+		rootRef.current?.setProps(islandProps.props);
+	}, [islandProps.props]);
+
+	if (tier === undefined) {
+		return islandProps.unavailableFallback ?? null;
+	}
+
+	const send = (msg: unknown) => {
+		rootRef.current?.send(msg);
+	};
+
+	return createElement(
+		Fragment,
+		null,
+		createElement("div", {
+			ref: containerRef,
+			className: islandProps.className ? `eui-root ${islandProps.className}` : "eui-root",
+		}),
+		islandProps.commands?.map((binding, idx) =>
+			createElement(IslandCommandBinder, { key: idx, binding, send }),
+		),
+		portals.map((entry) =>
+			createPortal(createElement(entry.component, entry.props), entry.node, entry.id),
+		),
+	);
+}
+
+/**
+ * Wraps an Effect UI `Html.component(...)` as a standard React `FunctionComponent`
+ * so pure `.ts` web facets plug directly into Pi Roam's native `thingPage`,
+ * `workspaceView`, `workspacePage`, `appView`, `PiSettings`, `requestForm`, etc.
+ *
+ * By default, strips non-serializable Pi Roam wrapper props (`held`, `route`)
+ * before forwarding to the Effect UI component (pass `mapProps` to customize).
+ */
+export function effectView<Comp extends AnyMountableComponent>(
+	component: Comp,
+	options?: {
+		readonly layer?: IslandExtraLayer | undefined;
+		readonly mapProps?: undefined;
+		// biome-ignore lint/suspicious/noExplicitAny: heterogeneous command bindings
+		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
+		readonly inspect?: boolean | undefined;
+		readonly className?: string | undefined;
+		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
+	},
+): FunctionComponent<unknown>;
+export function effectView<Comp extends AnyMountableComponent, OuterProps>(
+	component: Comp,
+	options: {
+		readonly layer?: IslandExtraLayer | undefined;
+		readonly mapProps: (outer: OuterProps) => ComponentPropsOf<Comp>;
+		// biome-ignore lint/suspicious/noExplicitAny: heterogeneous command bindings
+		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
+		readonly inspect?: boolean | undefined;
+		readonly className?: string | undefined;
+		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
+	},
+): FunctionComponent<OuterProps>;
+export function effectView<Comp extends AnyMountableComponent, OuterProps = any>(
+	component: Comp,
+	options?: {
+		readonly layer?: IslandExtraLayer | undefined;
+		readonly mapProps?: ((outer: OuterProps) => ComponentPropsOf<Comp>) | undefined;
+		// biome-ignore lint/suspicious/noExplicitAny: heterogeneous command bindings
+		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
+		readonly inspect?: boolean | undefined;
+		readonly className?: string | undefined;
+		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
+	},
+): FunctionComponent<OuterProps> {
+	function EffectViewBridge(outer: OuterProps): ReactNode {
+		const route = (outer as { readonly route?: ViewRoute<unknown> }).route;
+		const mapped = useMemo(() => {
+			if (options?.mapProps !== undefined) return options.mapProps(outer);
+			const next: Record<string, unknown> = {};
+			if (typeof outer === "object" && outer !== null) {
+				for (const [k, v] of Object.entries(outer)) {
+					if (k === "held" || k === "route") continue;
+					next[k] = v;
+				}
+			}
+			return next as ComponentPropsOf<Comp>;
+		}, [outer]);
+
+		return createElement(EffectIsland, {
+			component,
+			props: mapped,
+			layer: options?.layer,
+			inspect: options?.inspect,
+			route,
+			className: options?.className,
+			commands: options?.commands,
+			onEmit: options?.onEmit as ((ev: unknown) => void) | undefined,
+		});
+	}
+	EffectViewBridge.displayName = `EffectView(${String((component as { readonly name?: string }).name ?? "Component")})`;
+	return EffectViewBridge;
+}

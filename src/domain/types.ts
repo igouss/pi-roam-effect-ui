@@ -1,251 +1,167 @@
-// Canonical type definitions and end-to-end generic extractors for `@alchemy.run/domain`
-// compiled into Pi Roam `ThingKind`s. Shared by `src/domain/*`, `src/server/*`,
-// `src/web/*`, and `src/testing/*` so zero command/event/view types are duplicated.
+// Zero-runtime-dependency types for the optional `@alchemy.run/domain` adapter.
+// Web and worker modules import from here so they never pull `@alchemy.run/domain/*`.
 
 import type {
-	EventOf as AggregateEventOf,
-	IdOf as AggregateIdOf,
-	StateOf as AggregateStateOf,
-	Any as AnyAggregate,
-	InstanceOf,
-} from "@alchemy.run/domain/Aggregate";
-import type { Any as AnyCommand } from "@alchemy.run/domain/Command";
-import type { Any as AnyView, StateOf as ViewStateOf } from "@alchemy.run/domain/View";
-
-export type { AggregateStateOf, AnyAggregate, AnyView, ViewStateOf };
-
-import type {
-	Contract,
-	DefinedSummary,
+	EventDeclaration,
 	JsonValue,
 	MessageData,
-	Schema as PiSchema,
-	Plugin,
-	ThingInterface,
+	Role,
+	ThingId,
+	ThingKind,
+	ThingValue,
+	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import type * as Schema from "effect/Schema";
-import type { CompiledDomainTextSpec, DomainTextSpec } from "./texts.ts";
+import * as ContextTag from "effect/Context";
+import * as Schema from "effect/Schema";
+import { PiPersonIdSchema, PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
 
-export interface DomainTickSpec {
-	readonly label: MessageData;
-	readonly for?: "all" | "people" | "agents" | undefined;
-	readonly atLeast?: unknown;
-	readonly here?: boolean | undefined;
-	readonly gives?: readonly string[] | undefined;
-}
+/** Caller metadata available inside aggregate `decide` and `transitions` handlers. */
+export const ThingCallInfoSchema = Schema.Struct({
+	workspace: PiWorkspaceIdSchema,
+	thing: PiThingIdSchema,
+	callerKind: Schema.Literals(["person", "worker", "server"]),
+	person: Schema.optional(PiPersonIdSchema),
+	nowUtc: Schema.Number,
+});
+export type ThingCallInfo = typeof ThingCallInfoSchema.Type;
 
-export interface DomainEventSpec<TSchema extends Schema.Top = Schema.Top, TTick extends string = string> {
-	readonly schema: TSchema;
-	readonly tick?: TTick | undefined;
-}
+export class CurrentThingCall extends ContextTag.Service<CurrentThingCall, ThingCallInfo>()(
+	"igouss.effect-ui/CurrentThingCall",
+) {}
 
-export interface DomainCommandSpec<Cmd extends AnyCommand = AnyCommand, TTick extends string = string> {
-	readonly command: Cmd;
+/** Structural shape of an `@alchemy.run/domain` Rejection class. */
+export interface DomainRejectionClass {
 	readonly tag: string;
-	readonly methodName: string;
-	readonly tick: TTick;
-	readonly description?: string | undefined;
-	readonly argsFields: Record<string, Schema.Top>;
-	readonly argsSchema: Schema.Struct<Record<string, Schema.Top>>;
-	readonly replySchema: Schema.Top;
-	readonly rejectionSchemas: ReadonlyArray<Schema.Top>;
-	readonly rejectionTags: ReadonlySet<string>;
-	readonly declaredEventTags: ReadonlySet<string>;
-	readonly outcomeSchema: Schema.Top;
-	readonly wireArgsSchema: PiSchema;
-	readonly wireOutcomeSchema: PiSchema;
+	readonly ast: Schema.Top["ast"];
+	new (fields?: any): { readonly _tag: string };
 }
 
-export interface DomainViewSpec<V extends AnyView = AnyView, TTick extends string = string> {
-	readonly key: string;
-	readonly view: V;
-	readonly tick: TTick;
-	readonly stateSchema: Schema.Top;
-	readonly wireStateSchema: PiSchema;
-	readonly initialState: unknown;
+/** Structural shape of an `@alchemy.run/domain` Event class. */
+export interface DomainEventClass {
+	readonly tag: string;
+	readonly ast: Schema.Top["ast"];
+	new (fields?: any): { readonly _tag: string };
 }
 
-export interface DomainStoredRecord<
-	TState = unknown,
-	TViews extends Record<string, unknown> = Record<string, unknown>,
-> {
-	readonly version: number;
-	readonly state: TState;
-	readonly views: TViews;
+/** Structural shape of an `@alchemy.run/domain` Command class. */
+export interface DomainCommandClass {
+	readonly tag: string;
+	readonly fields: Schema.Struct.Fields;
+	readonly events: ReadonlyArray<DomainEventClass>;
+	readonly rejects: ReadonlyArray<DomainRejectionClass>;
+	readonly reply: Schema.Top;
+	readonly annotations?: { readonly description?: string } | undefined;
+	new (fields: any): { readonly _tag: string };
 }
 
-export type DomainCommandOutcome<TReply = unknown, TRejection = unknown> =
-	| { readonly _tag: "Accepted"; readonly version: number; readonly reply: TReply }
-	| { readonly _tag: "Rejected"; readonly rejection: TRejection };
-
-// ---------------------------------------------------------------------------
-// Canonical command/event/view type extractors
-// ---------------------------------------------------------------------------
-
-export type DomainCommandsTuple<Agg extends AnyAggregate> = Agg["definition"]["commands"] extends ReadonlyArray<infer C>
-	? ReadonlyArray<C>
-	: readonly [];
-
-export type DomainCommandUnion<Agg extends AnyAggregate> = DomainCommandsTuple<Agg>[number];
-
-export type DomainCommandTagOf<Agg extends AnyAggregate> = DomainCommandUnion<Agg> extends {
-	readonly tag: infer T extends string;
+/** Structural shape of an `@alchemy.run/domain` Aggregate class. */
+export interface DomainAggregateClass {
+	readonly aggregateName: string;
+	readonly definition: {
+		readonly id: Schema.Top;
+		readonly state: Schema.Top;
+		readonly initial: unknown;
+		readonly commands: ReadonlyArray<DomainCommandClass>;
+		readonly keyOf?: ((cmd: any) => string) | undefined;
+		readonly invariants?: Readonly<Record<string, (state: any) => boolean>> | undefined;
+		readonly transitions?: Readonly<Record<string, (prev: any, next: any) => unknown>> | undefined;
+		readonly decide: Readonly<Record<string, (state: any, cmd: any, ctx?: any) => unknown>>;
+		readonly evolve: Readonly<Record<string, (state: any, event: any, env?: any) => any>>;
+		readonly reply?: Readonly<Record<string, (state: any, events: ReadonlyArray<any>, cmd: any) => any>> | undefined;
+	};
 }
-	? T
-	: never;
 
-export type DomainCommandByTag<Agg extends AnyAggregate, Tag extends string> = Extract<
-	DomainCommandUnion<Agg>,
-	{ readonly tag: Tag }
->;
+/** Structural shape of an `@alchemy.run/domain` View class. */
+export interface DomainViewClass {
+	readonly viewName: string;
+	readonly definition: {
+		readonly state?: Schema.Top | undefined;
+		readonly initial?: unknown;
+		readonly evolve?: Readonly<Record<string, any>> | undefined;
+	};
+	readonly evolve?: ((state: any, input: any) => any) | undefined;
+}
 
-export type DomainCommandFieldsOf<Agg extends AnyAggregate, Tag extends string, IdField extends string> = Omit<
-	InstanceOf<DomainCommandByTag<Agg, Tag>>,
-	"_tag" | IdField
->;
+/** Wire outcome union returned by every compiled DomainThing command method. */
+export type DomainWireOutcome<Reply = unknown, Rej = unknown> =
+	| { readonly _tag: "Accepted"; readonly version: number; readonly reply: Reply }
+	| { readonly _tag: "Rejected"; readonly rejection: Rej };
 
-export type DomainCommandReplyOf<Cmd> = Cmd extends { readonly reply: infer R }
-	? R extends Schema.Top
-		? R["Type"]
-		: null
-	: null;
+/** Typed client error wrapping a domain command rejection. */
+export class DomainRejected extends Schema.TaggedError<DomainRejected>()("DomainRejected", {
+	command: Schema.String,
+	rejection: Schema.Any,
+}) {}
 
-export type DomainCommandRejectionOf<Cmd> = Cmd extends { readonly rejects: infer R }
-	? R extends readonly []
-		? never
-		: R extends ReadonlyArray<infer Rej>
-			? InstanceOf<Rej>
-			: never
-	: never;
-
-export type DomainViewsStateMap<Views extends Record<string, AnyView>> = {
-	readonly [K in keyof Views & string]: ViewStateOf<Views[K]>;
+/** Typed variant of `DomainRejected` narrowing `rejection` to `Rej`. */
+export type DomainRejectedOf<Rej> = Omit<DomainRejected, "rejection"> & {
+	readonly rejection: Rej;
 };
 
-export interface DomainThingConfig<
-	Agg extends AnyAggregate,
-	Views extends Record<string, AnyView>,
-	TTick extends string,
-	InputSchema extends Schema.Top,
+export type DomainTickRole =
+	| Role
+	| { readonly people: Role; readonly agents: Role };
+
+export interface DomainTickConfig {
+	readonly label: MessageData;
+	readonly atLeast: DomainTickRole;
+}
+
+/** Metadata attached to a compiled `DomainThing`. */
+export interface DomainThingMeta<
+	Agg extends DomainAggregateClass = DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>> = Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top = Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
-	TTexts extends Record<string, DomainTextSpec<TTick, InputSchema["Type"]>> = Record<never, never>,
-	TEvents extends Record<string, DomainEventSpec<Schema.Top, TTick>> = Record<never, never>,
 > {
 	readonly name: string;
 	readonly aggregate: Agg;
 	readonly idField: IdField;
 	readonly views: Views;
-	readonly ticks: Record<TTick, DomainTickSpec>;
-	readonly readTick?: TTick | undefined;
-	readonly writeTick?: TTick | undefined;
-	readonly commandTicks?: Partial<Record<DomainCommandTagOf<Agg>, TTick>> | undefined;
-	readonly viewTicks?: Partial<Record<keyof Views & string, TTick>> | undefined;
-	readonly input?: InputSchema | undefined;
-	readonly initialEvents?:
-		| ((id: AggregateIdOf<Agg>, input: InputSchema["Type"]) => ReadonlyArray<AggregateEventOf<Agg>>)
-		| undefined;
-	readonly seed?: { readonly name: string; readonly input: InputSchema["Encoded"] } | undefined;
-	readonly make?: unknown;
-	readonly placeAtLeast?: unknown;
-	readonly override?: boolean | undefined;
-	readonly appliesOnlyBelow?: boolean | undefined;
-	readonly version?: number | undefined;
-	readonly storeVersion?: number | undefined;
-	readonly migrateStore?: ((old: JsonValue, fromVersion: number) => JsonValue) | undefined;
-	readonly events?: TEvents | undefined;
-	readonly texts?: TTexts | undefined;
-	readonly implements?: ThingInterface | undefined;
-	readonly summary?: DefinedSummary | undefined;
-}
-
-export interface DomainThing<
-	Agg extends AnyAggregate = AnyAggregate,
-	Views extends Record<string, AnyView> = Record<string, AnyView>,
-	TTick extends string = string,
-	InputSchema extends Schema.Top = Schema.Top,
-	IdField extends string = string,
-	TTexts extends Record<string, DomainTextSpec<TTick, InputSchema["Type"]>> = Record<
+	readonly inputSchema: Input;
+	readonly initialEvents?: ((id: string, input: any) => ReadonlyArray<{ readonly _tag: string }>) | undefined;
+	readonly commandMeta: ReadonlyMap<
 		string,
-		DomainTextSpec<TTick, InputSchema["Type"]>
-	>,
-	TEvents extends Record<string, DomainEventSpec<Schema.Top, TTick>> = Record<
+		{
+			readonly cls: DomainCommandClass;
+			readonly methodName: string;
+			readonly argsSchema: Schema.Struct<Schema.Struct.Fields>;
+			readonly outcomeSchema: Schema.Top;
+			readonly replySchema: Schema.Top;
+			readonly rejectionSchema: Schema.Top | undefined;
+			readonly tick: string;
+		}
+	>;
+	readonly viewMeta: ReadonlyMap<
 		string,
-		DomainEventSpec<Schema.Top, TTick>
-	>,
-> {
-	readonly name: string;
-	// biome-ignore lint/suspicious/noExplicitAny: accepts any Pi Roam plugin instance regardless of name literal
-	readonly plugin: Plugin<any>;
-	// biome-ignore lint/suspicious/noExplicitAny: Pi Roam ThingKind variance across dynamic domain compilation
-	readonly kind: any;
-	readonly contract: Contract;
-	readonly aggregate: Agg;
-	readonly idField: IdField;
-	readonly inputSchema: InputSchema;
-	readonly initialEvents?:
-		| ((id: AggregateIdOf<Agg>, input: InputSchema["Type"]) => ReadonlyArray<AggregateEventOf<Agg>>)
-		| undefined;
-	readonly views: Readonly<Record<keyof Views & string, DomainViewSpec<Views[keyof Views & string], TTick>>>;
-	readonly commands: Readonly<Record<string, DomainCommandSpec<AnyCommand, TTick>>>;
-	readonly events: Readonly<TEvents>;
-	readonly texts: Readonly<{ readonly [K in keyof TTexts & string]: CompiledDomainTextSpec<TTick> }>;
-	readonly implements?: ThingInterface | undefined;
-	readonly summary?: DefinedSummary | undefined;
-	readonly tickNames: ReadonlyArray<TTick>;
-	readonly readTick: TTick;
-	readonly writeTick: TTick;
+		{
+			readonly cls: DomainViewClass;
+			readonly stateSchema: Schema.Top;
+			readonly tick: string;
+		}
+	>;
+	readonly events: Events;
+	readonly eventTick: string;
 	readonly storeVersion: number;
-	readonly migrateStore?: ((old: JsonValue, fromVersion: number) => JsonValue) | undefined;
-	readonly storedRecordSchema: Schema.Struct<{
-		readonly version: Schema.Int;
-		readonly state: Schema.Top;
-		readonly views: Schema.Struct<Record<string, Schema.Top>>;
-	}>;
-	readonly wireStoredRecordSchema: PiSchema;
-	readonly makeEmptyRecord: () => DomainStoredRecord<AggregateStateOf<Agg>, DomainViewsStateMap<Views>>;
+	readonly migrateStore?: ((raw: unknown, fromVersion: number) => unknown) | undefined;
+	readonly storeValue: ThingValue<ThingKind<any, any, any>, JsonValue>;
+	readonly eventDecls: Readonly<Record<string, EventDeclaration<any>>>;
 }
 
-/** Loose structural alias accepting any compiled `DomainThing` regardless of concrete aggregate/view/input generics. */
-// biome-ignore lint/suspicious/noExplicitAny: variance boundary for generic server/worker/test helpers
-export type AnyDomainThing = DomainThing<any, any, any, any, any, any, any>;
-
-export type DomainStateOf<DT extends AnyDomainThing> = AggregateStateOf<DT["aggregate"]>;
-export type DomainViewsStateOf<DT extends AnyDomainThing> = {
-	readonly [K in keyof DT["views"] & string]: ViewStateOf<DT["views"][K]["view"]>;
+/** A Pi Roam `ThingKind` enriched with its compiled `@alchemy.run/domain` metadata. */
+export type DomainThing<
+	K extends ThingKind<any, any, any> = ThingKind<any, any, any>,
+	Agg extends DomainAggregateClass = DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>> = Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top = Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, Schema.Top>>,
+	IdField extends string = string,
+> = K & {
+	readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField>;
 };
-export type DomainInputOf<DT extends AnyDomainThing> = DT["inputSchema"]["Type"];
-export type DomainEventOf<DT extends AnyDomainThing> = AggregateEventOf<DT["aggregate"]>;
-export type DomainRecordOf<DT extends AnyDomainThing> = DomainStoredRecord<DomainStateOf<DT>, DomainViewsStateOf<DT>>;
-export type DomainTextNameOf<DT extends AnyDomainThing> = keyof DT["texts"] & string;
-export type DomainEventMemberOf<DT extends AnyDomainThing> = keyof DT["events"] & string;
 
-export type DomainCommandInputFor<
-	DT extends AnyDomainThing,
-	Tag extends DomainCommandTagOf<DT["aggregate"]>,
-> = DomainCommandFieldsOf<DT["aggregate"], Tag, DT["idField"]>;
-
-export type DomainCommandReplyFor<
-	DT extends AnyDomainThing,
-	Tag extends DomainCommandTagOf<DT["aggregate"]>,
-> = DomainCommandReplyOf<DomainCommandByTag<DT["aggregate"], Tag>>;
-
-export type DomainCommandRejectionFor<
-	DT extends AnyDomainThing,
-	Tag extends DomainCommandTagOf<DT["aggregate"]>,
-> = DomainCommandRejectionOf<DomainCommandByTag<DT["aggregate"], Tag>>;
-
-export type DomainCommandOutcomeFor<DT extends AnyDomainThing, Tag extends DomainCommandTagOf<DT["aggregate"]>> = [
-	DomainCommandRejectionFor<DT, Tag>,
-] extends [never]
-	? { readonly _tag: "Accepted"; readonly version: number; readonly reply: DomainCommandReplyFor<DT, Tag> }
-	: DomainCommandOutcome<DomainCommandReplyFor<DT, Tag>, DomainCommandRejectionFor<DT, Tag>>;
-
-export type DomainEventPayloadOf<
-	DT extends AnyDomainThing,
-	K extends DomainEventMemberOf<DT>,
-> = DT["events"][K] extends DomainEventSpec<infer S, string> ? S["Type"] : unknown;
-
-/** Converts `ConfigureSmokeDoc` or `smoke_doc` -> `configure-smoke-doc` / `smoke-doc`. */
-export function toKebabCase(input: string): string {
-	// TODO
+export interface DomainThingParams {
+	readonly workspace: WorkspaceId;
+	readonly thing: ThingId;
 }

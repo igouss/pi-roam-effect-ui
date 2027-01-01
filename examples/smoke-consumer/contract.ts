@@ -1,16 +1,15 @@
-// Compiled Pi Roam ThingKind generated straight from `domain.ts`.
-// Zero duplicated schemas!
+// Compiled Pi Roam ThingKind generated directly from `domain.ts`.
 
 import { editor, viewer } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 import { defineDomainThing } from "../../src/domain/index.ts";
 import { SmokeDocAggregate, SmokeDocConfigured, SmokeDocOverview } from "./domain.ts";
 import { messages } from "./messages.ts";
-import { smokeConsumerPlugin as smokePlugin } from "./plugin.ts";
+import { smokeConsumerPlugin } from "./plugin.ts";
 
-export const SmokeDocView = smokePlugin.view("doc");
+export const SmokeDocView = smokeConsumerPlugin.view("doc");
 
-export const SmokeDoc = defineDomainThing(smokePlugin, {
+export const SmokeDoc = defineDomainThing(smokeConsumerPlugin, {
 	name: "smoke-doc",
 	aggregate: SmokeDocAggregate,
 	idField: "docId",
@@ -35,14 +34,8 @@ export const SmokeDoc = defineDomainThing(smokePlugin, {
 		},
 	},
 	ticks: {
-		read: {
-			label: messages.message("tickRead"),
-			atLeast: viewer,
-		},
-		edit: {
-			label: messages.message("tickEdit"),
-			atLeast: editor,
-		},
+		read: { label: messages.message("tickRead"), atLeast: viewer },
+		edit: { label: messages.message("tickEdit"), atLeast: editor },
 	},
 });
 

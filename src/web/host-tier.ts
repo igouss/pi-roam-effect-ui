@@ -1,0 +1,347 @@
+// Page-wide shared Effect UI host tier (`igouss.effect-ui`).
+// Owns ONLY the genuinely page-wide singletons:
+//   - `PiHost` (Chord page host)
+//   - `AtomRegistry` + 3 reactive Pi Roam atoms (`PiLanguage`, `PiTheme`, `PiConnection`)
+//   - `Query.Cache` (30s `idleTimeToLive`, `Reactivity`, `Query.Connectivity` wired to `PageConnection`)
+//   - Pluggable `EffectUiDebugSink` slot (`MessageLog` + `BrowserHost.Controllables`)
+
+import {
+	BACKGROUND_CONTEXT,
+	type ConnectionState,
+	FALLBACK_THEMES,
+	followActiveLanguage,
+	followActiveTheme,
+	type Host,
+	type Language,
+	type MessageData,
+	type PiRoamPrincipal,
+	renderMessage,
+	reportError,
+	reportWarning,
+	type Theme,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
+import { PageConnection } from "@earendil-works/pi-roam/v1/web";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Reactivity from "effect/reactivity/Reactivity";
+import * as Scheduler from "effect/Scheduler";
+import * as Scope from "effect/Scope";
+import type * as BrowserHost from "effect/ui/html/BrowserHost";
+import * as MessageLog from "effect/ui/MessageLog";
+import * as Query from "effect/ui/Query";
+import * as UiAtom from "effect/ui/UiAtom";
+import { DEFAULT_CHORD_TTL, PiHost } from "../chord/index.ts";
+
+/** Active Pi Roam language (`undefined` until loaded). */
+export const PiLanguageAtom: Atom.Writable<Language | undefined> = Atom.make<Language | undefined>(undefined).pipe(
+	Atom.keepAlive,
+);
+export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = UiAtom.share(PiLanguageAtom, {
+	name: "pi.language",
+});
+
+/** Active Pi Roam theme. */
+export const PiThemeAtom: Atom.Writable<Theme> = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
+export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = UiAtom.share(PiThemeAtom, { name: "pi.theme" });
+
+/** Active Pi Roam server connection state (also drives `Query.Connectivity`). */
+export const PiConnectionAtom: Atom.Writable<ConnectionState> = Atom.make<ConnectionState>("connected").pipe(
+	Atom.keepAlive,
+);
+export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = UiAtom.share(PiConnectionAtom, {
+	name: "pi.connection",
+});
+
+/** Formats a Chord `MessageData` in `language`, falling back to its key. */
+export function formatMessage(message: MessageData, language: Language | undefined): string {
+	return language !== undefined ? renderMessage(message, language) : message.key;
+}
+
+/** Optional debug sink contributed by companion plugins (e.g., `igouss.effect-ui-devtools`). */
+export interface EffectUiDebugSink {
+	readonly messageLog?: MessageLog.MessageLog | undefined;
+	readonly controllables?: BrowserHost.Controllables | undefined;
+}
+
+/** Handle returned by a host-scoped debug sink factory. */
+export interface EffectUiDebugSinkHandle {
+	readonly sink: EffectUiDebugSink;
+	readonly dispose: () => Promise<void>;
+}
+
+/** Factory contributed via `EffectUiDebugSinks`; invoked once per live page `Host`. */
+export type EffectUiDebugSinkFactory = (host: Host<PiRoamPrincipal>) => EffectUiDebugSinkHandle;
+
+/** Host-tier provider served via `EffectUiHost` registry (`igouss.effect-ui`). */
+export interface HostTierProvider {
+	readonly tierFor: (host: Host<PiRoamPrincipal>) => HostTier;
+}
+
+/** No-op `Controllables` used to isolate `inspect: false` islands (e.g., DevTools UI). */
+export const NOOP_CONTROLLABLES: BrowserHost.Controllables = {
+	register: () => () => {},
+};
+
+/**
+ * Dynamic fanout slot for `EffectUiDebugSink`s so `igouss.effect-ui-devtools`
+ * can attach and detach live without restarting already-mounted islands.
+ */
+export interface DebugSinkSlot {
+	readonly messageLog: MessageLog.MessageLog;
+	readonly controllables: BrowserHost.Controllables;
+	readonly setSinks: (sinks: readonly EffectUiDebugSink[]) => void;
+	readonly dispose: () => void;
+}
+
+function createDebugSinkSlot(): DebugSinkSlot {
+	let sinks: readonly EffectUiDebugSink[] = [];
+	const mountedRoots = new Set<BrowserHost.Controllable>();
+	const sinkRegistrations = new Map<EffectUiDebugSink, Map<BrowserHost.Controllable, () => void>>();
+
+	const detachSink = (sink: EffectUiDebugSink) => {
+		const regs = sinkRegistrations.get(sink);
+		if (regs === undefined) return;
+		sinkRegistrations.delete(sink);
+		for (const unreg of regs.values()) unreg();
+	};
+
+	const attachRootToSink = (sink: EffectUiDebugSink, root: BrowserHost.Controllable) => {
+		if (sink.controllables === undefined) return;
+		let regs = sinkRegistrations.get(sink);
+		if (regs === undefined) {
+			regs = new Map();
+			sinkRegistrations.set(sink, regs);
+		}
+		if (!regs.has(root)) regs.set(root, sink.controllables.register(root));
+	};
+
+	const messageLog: MessageLog.MessageLog = {
+		get enabled() {
+			return true;
+		},
+		record: (entry) => {
+			if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
+				reportError(
+					`effect-ui: ${entry.component} (${entry._tag})`,
+					(entry as { readonly cause?: unknown }).cause ?? entry,
+					BACKGROUND_CONTEXT,
+				);
+			}
+			for (const sink of sinks) {
+				sink.messageLog?.record(entry);
+			}
+		},
+	};
+
+	const controllables: BrowserHost.Controllables = {
+		register: (root) => {
+			mountedRoots.add(root);
+			for (const sink of sinks) attachRootToSink(sink, root);
+			return () => {
+				mountedRoots.delete(root);
+				for (const regs of sinkRegistrations.values()) {
+					const unreg = regs.get(root);
+					if (unreg !== undefined) {
+						regs.delete(root);
+						unreg();
+					}
+				}
+			};
+		},
+	};
+
+	return {
+		messageLog,
+		controllables,
+		setSinks: (next) => {
+			const nextSet = new Set(next);
+			for (const prev of sinks) {
+				if (!nextSet.has(prev)) detachSink(prev);
+			}
+			sinks = next;
+			for (const sink of next) {
+				for (const root of mountedRoots) attachRootToSink(sink, root);
+			}
+		},
+		dispose: () => {
+			for (const sink of [...sinkRegistrations.keys()]) detachSink(sink);
+			mountedRoots.clear();
+			sinks = [];
+		},
+	};
+}
+
+/** Services provided by the shared page-wide `HostTier`. */
+export type HostTierServices = PiHost | AtomRegistry.AtomRegistry | Query.Cache | Reactivity.Reactivity;
+
+/** Page-wide shared Effect UI runtime for one Pi Roam `Host`. */
+export interface HostTier {
+	readonly host: Host<PiRoamPrincipal>;
+	readonly atomRegistry: AtomRegistry.AtomRegistry;
+	readonly debugSlot: DebugSinkSlot;
+	readonly layer: Layer.Layer<HostTierServices>;
+	readonly setDebugSinks: (sinks: readonly EffectUiDebugSink[]) => void;
+	readonly setDebugSinkFactories: (factories: readonly EffectUiDebugSinkFactory[]) => void;
+	readonly dispose: () => Promise<void>;
+}
+
+const isNodeEnvironment = (): boolean =>
+	typeof globalThis.process !== "undefined" && typeof globalThis.process.versions?.node === "string";
+
+/**
+ * Creates a page-wide `HostTier` for `host`.
+ * Zero parked `Effect.never` fibers: all followers attach clean stop finalizers
+ * directly to the tier's `Scope`.
+ */
+export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
+	const tierScope = Scope.makeUnsafe();
+	const atomRegistry = AtomRegistry.make();
+	const connectivity = Query.makeSignal(true);
+	const debugSlot = createDebugSinkSlot();
+	const ac = new AbortController();
+	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+
+	// 1. Follow Pi Roam's active language -> `PiLanguageAtom`.
+	const preferred =
+		typeof globalThis.navigator !== "undefined" && Array.isArray(globalThis.navigator.languages)
+			? globalThis.navigator.languages
+			: ["en"];
+	let langStop: (() => void) | undefined;
+	void followActiveLanguage(
+		host,
+		preferred,
+		(lang) => {
+			if (!ac.signal.aborted) atomRegistry.set(PiLanguageAtom, lang);
+		},
+		() => {},
+		ctx,
+	)
+		.then((follower) => {
+			if (ac.signal.aborted) {
+				follower.stop();
+				return;
+			}
+			langStop = () => follower.stop();
+		})
+		.catch(() => {});
+
+	// 2. Follow Pi Roam's active theme -> `PiThemeAtom`.
+	const prefersDark =
+		typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-color-scheme: dark)").matches;
+	let themeStop: (() => void) | undefined;
+	void followActiveTheme(
+		host,
+		prefersDark ? "dark" : "light",
+		(theme) => {
+			if (!ac.signal.aborted) atomRegistry.set(PiThemeAtom, theme);
+		},
+		ctx,
+	)
+		.then((follower) => {
+			if (ac.signal.aborted) {
+				follower.stop();
+				return;
+			}
+			themeStop = () => follower.stop();
+		})
+		.catch(() => {});
+
+	// 3. Follow Pi Roam's `PageConnection` registry -> `PiConnectionAtom` + `Query.Connectivity`.
+	let connStop: (() => void) | undefined;
+	const applyConnection = (state: ConnectionState) => {
+		atomRegistry.set(PiConnectionAtom, state);
+		connectivity.set(state === "connected");
+	};
+	void host
+		.registry(PageConnection, ctx)
+		.then(async (rv) => {
+			if (ac.signal.aborted) return;
+			if (rv.value !== undefined) applyConnection(rv.value);
+			const handle = await rv.watch(ctx);
+			if (ac.signal.aborted) {
+				void handle.stop();
+				return;
+			}
+			if (handle.value !== undefined) applyConnection(handle.value);
+			connStop = () => void handle.stop();
+			handle.start(async (call) => {
+				if (!ac.signal.aborted && call.kind === "value" && call.value !== undefined) {
+					applyConnection(call.value);
+				}
+			});
+		})
+		.catch(() => {});
+
+	// 4. Build the shared `Query.Cache` + `Reactivity` once in `tierScope`.
+	const cacheBaseLayer = Query.layer({ idleTimeToLive: DEFAULT_CHORD_TTL }).pipe(
+		Layer.provideMerge(Reactivity.layer),
+		Layer.provide(Layer.succeed(Query.Connectivity, connectivity)),
+		Layer.provide(
+			Layer.succeed(Query.Problems, (problem) => {
+				reportWarning(`effect-ui query problem: ${problem._tag}`, BACKGROUND_CONTEXT);
+			}),
+		),
+		Layer.provide(
+			isNodeEnvironment() ? Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler()) : Layer.empty,
+		),
+	);
+
+	const sharedCtx = Effect.runSync(Layer.buildWithScope(cacheBaseLayer, tierScope));
+
+	const layer: Layer.Layer<HostTierServices> = Layer.mergeAll(
+		Layer.succeed(PiHost, host),
+		Layer.succeed(AtomRegistry.AtomRegistry, atomRegistry),
+		Layer.succeedContext(sharedCtx),
+	);
+
+	const activeFactoryHandles = new Map<EffectUiDebugSinkFactory, EffectUiDebugSinkHandle>();
+
+	const setDebugSinkFactories = (factories: readonly EffectUiDebugSinkFactory[]) => {
+		const nextSet = new Set(factories);
+		for (const [factory, handle] of [...activeFactoryHandles.entries()]) {
+			if (!nextSet.has(factory)) {
+				activeFactoryHandles.delete(factory);
+				void handle.dispose().catch(() => {});
+			}
+		}
+		const liveSinks: EffectUiDebugSink[] = [];
+		for (const factory of factories) {
+			let handle = activeFactoryHandles.get(factory);
+			if (handle === undefined) {
+				handle = factory(host);
+				activeFactoryHandles.set(factory, handle);
+			}
+			liveSinks.push(handle.sink);
+		}
+		debugSlot.setSinks(liveSinks);
+	};
+
+	let disposed = false;
+	const dispose = async (): Promise<void> => {
+		if (disposed) return;
+		disposed = true;
+		ac.abort();
+		langStop?.();
+		themeStop?.();
+		connStop?.();
+		debugSlot.dispose();
+		const handles = [...activeFactoryHandles.values()];
+		activeFactoryHandles.clear();
+		await Promise.all(handles.map((h) => h.dispose().catch(() => {})));
+		await Effect.runPromise(Scope.close(tierScope, Exit.void));
+	};
+
+	return {
+		host,
+		atomRegistry,
+		debugSlot,
+		layer,
+		setDebugSinks: (sinks) => debugSlot.setSinks(sinks),
+		setDebugSinkFactories,
+		dispose,
+	};
+}

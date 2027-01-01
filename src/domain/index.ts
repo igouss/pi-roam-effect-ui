@@ -1,7 +1,6 @@
-// Chord-CJS-safe re-export of `@alchemy.run/domain` building blocks and the
-// `defineDomainThing` full-stack compiler (`contract` + `server` + `worker` + `web`).
-// Never imports the root `@alchemy.run/domain` barrel or `@alchemy.run/domain/Model`,
-// which pull in `effect/ConfigProvider` (`import.meta?.env`).
+// Optional `@alchemy.run/domain` adapter — Chord-CJS-safe re-exports (never
+// imports the root `@alchemy.run/domain` barrel or `Model`, which pull
+// `effect/ConfigProvider` `import.meta?.env`) + `defineDomainThing`.
 
 export {
 	type Any as AnyAggregate,
@@ -43,21 +42,45 @@ export {
 } from "@alchemy.run/domain/View";
 
 export {
+	fromPiSchema,
 	PiEpochMsSchema,
 	PiGroupIdSchema,
+	PiJsonValueSchema,
+	PiKeptFromSchema,
 	PiKindNameSchema,
+	PiMessageDataSchema,
 	PiPersonIdSchema,
 	PiSessionIdSchema,
 	PiThingIdSchema,
 	PiThingOrWorkspaceIdSchema,
 	PiViewIdSchema,
 	PiWorkspaceIdSchema,
+	toPiSchema,
 } from "../schema.ts";
 export {
+	type DomainExecutionResult,
+	type DomainStoreSnapshot,
+	executeDomainCommand,
+	foldViewEvents,
+	isDirectRejection,
+	predictDomainView,
+	tryExecuteDomainCommandSync,
+} from "./execute.ts";
+export { type DefineDomainThingConfig, defineDomainThing } from "./thing.ts";
+export {
 	CurrentThingCall,
+	type DomainAggregateClass,
+	type DomainCommandClass,
+	type DomainEventClass,
+	DomainRejected,
+	type DomainRejectionClass,
+	type DomainThing,
+	type DomainThingMeta,
+	type DomainThingParams,
+	type DomainTickConfig,
+	type DomainTickRole,
+	type DomainViewClass,
+	type DomainWireOutcome,
 	type ThingCallInfo,
 	ThingCallInfoSchema,
-	ThingCallMiddleware,
-} from "./call-context.ts";
-export * from "./texts.ts";
-export * from "./thing.ts";
+} from "./types.ts";

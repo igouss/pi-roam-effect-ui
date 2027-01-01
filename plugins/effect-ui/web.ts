@@ -1,17 +1,98 @@
-// Pure `.ts` web facet for `igouss.effect-ui`:
-// Bundles ONLY the page-wide shared tier (`PiChord`, `AtomRegistry`, `PiI18n`,
-// `PiSlots`, `DebugSinkHub`, `mountIsland`) and static Elanor-tokenized `theme.css`.
+// Pure `.ts` web facet for `igouss.effect-ui`.
+// Serves `HostTierProvider` via `EffectUiHost` and watches `EffectUiDebugSinks`
+// cleanly via Chord's `contribute(...)` lifecycle — zero React lifecycle hacks,
+// zero `FacetHost` casts, clean Scope disposal on unload/reload.
 
-import "../../src/kit/theme.css";
-import "../../src/kit/theme-overlays.css";
-import { contribute, defineFacet, type Host, type Principal, Translations } from "@earendil-works/pi-roam/v1";
-import { pageHold, useHost, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useRef } from "react";
-import { createEffectUiPlatform } from "../../src/platform.ts";
-import { acquirePageHostTier, EffectUiDebugSinks, EffectUiPlatform } from "./contract.web.ts";
+import "../../src/web/theme.css";
+import "../../src/web/theme-overlays.css";
+import {
+	BACKGROUND_CONTEXT,
+	contribute,
+	defineFacet,
+	type Host,
+	type PiRoamPrincipal,
+	Translations,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
+import {
+	createHostTier,
+	type EffectUiDebugSinkFactory,
+	type HostTier,
+	type HostTierProvider,
+} from "../../src/web/host-tier.ts";
+import { EffectUiDebugSinks, EffectUiHost } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { effectUiPlugin } from "./plugin.ts";
 
 export default defineFacet((host, self) => {
-	// TODO
+	host.serve(EffectUiHost, { compose: (table) => table[0]?.value });
+	host.serve(EffectUiDebugSinks, { compose: (table) => table.flatMap((item) => item.value) });
+
+	contribute(host, effectUiPlugin.id("runtime"), (runtimeSelf) => {
+		const tiers = new Map<Host<PiRoamPrincipal>, HostTier>();
+		let currentFactories: readonly EffectUiDebugSinkFactory[] = [];
+
+		const provider: HostTierProvider = {
+			tierFor: (pageHost) => {
+				let tier = tiers.get(pageHost);
+				if (tier === undefined) {
+					tier = createHostTier(pageHost);
+					tier.setDebugSinkFactories(currentFactories);
+					tiers.set(pageHost, tier);
+				}
+				return tier;
+			},
+		};
+
+		const applyFactories = (next: readonly EffectUiDebugSinkFactory[]) => {
+			currentFactories = next;
+			for (const tier of tiers.values()) {
+				tier.setDebugSinkFactories(next);
+			}
+		};
+
+		const sinksReg = runtimeSelf.registry(EffectUiDebugSinks);
+
+		runtimeSelf.open(
+			async () => {
+				const ac = new AbortController();
+				const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+				let stopWatch: (() => void) | undefined;
+				applyFactories(sinksReg.value ?? []);
+				void sinksReg
+					.watch(ctx)
+					.then((handle) => {
+						if (ac.signal.aborted) {
+							void handle.stop();
+							return;
+						}
+						applyFactories(handle.value ?? []);
+						stopWatch = () => void handle.stop();
+						handle.start(async (call) => {
+							if (!ac.signal.aborted && call.kind === "value") {
+								applyFactories(call.value ?? []);
+							}
+						});
+					})
+					.catch(() => {});
+
+				return {
+					stop: async () => {
+						ac.abort();
+						stopWatch?.();
+						const all = [...tiers.values()];
+						tiers.clear();
+						await Promise.all(all.map((t) => t.dispose()));
+					},
+				};
+			},
+			async (opened) => {
+				await opened.stop();
+			},
+		);
+
+		runtimeSelf.contribute(EffectUiHost, provider);
+	});
+
+	self.contribute(Translations, messages.translations);
 });

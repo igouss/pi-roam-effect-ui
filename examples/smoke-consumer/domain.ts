@@ -1,6 +1,4 @@
 // Single full-stack `@alchemy.run/domain` source of truth for `igouss.smoke-consumer`.
-// Defines branded IDs, typed Rejections, Events, Commands, Aggregate (with invariants),
-// and Read View — zero duplicate schemas anywhere in contract/server/worker/web.
 
 import * as Schema from "effect/Schema";
 import { Aggregate, Command, Event, Rejection, View } from "../../src/domain/index.ts";
@@ -17,16 +15,12 @@ export const SmokeDocState = Schema.Struct({
 });
 export type SmokeDocState = typeof SmokeDocState.Type;
 
-// --- Rejections (travel across Chord wire as typed values!) ---
-
 export class TitleEmpty extends Rejection("TitleEmpty", {}) {}
 
 export class NotesTooLong extends Rejection("NotesTooLong", {
 	maxLength: Schema.Int,
 	actualLength: Schema.Int,
 }) {}
-
-// --- Events ---
 
 export class SmokeDocConfigured extends Event("SmokeDocConfigured", {
 	title: Schema.String,
@@ -36,8 +30,6 @@ export class SmokeDocConfigured extends Event("SmokeDocConfigured", {
 export class SmokeDocToggled extends Event("SmokeDocToggled", {
 	enabled: Schema.Boolean,
 }) {}
-
-// --- Commands ---
 
 export class ConfigureSmokeDoc extends Command(
 	"ConfigureSmokeDoc",
@@ -67,8 +59,6 @@ export class ToggleSmokeDoc extends Command(
 	},
 	{ description: "Enable or disable a smoke document." },
 ) {}
-
-// --- Aggregate ---
 
 export class SmokeDocAggregate extends Aggregate("SmokeDoc", {
 	id: SmokeDocId,
@@ -112,8 +102,6 @@ export class SmokeDocAggregate extends Aggregate("SmokeDoc", {
 		ToggleSmokeDoc: (state) => ({ enabled: state.enabled }),
 	},
 }) {}
-
-// --- Read View ---
 
 export class SmokeDocOverview extends View("SmokeDocOverview", {
 	from: [SmokeDocAggregate],

@@ -1,33 +1,38 @@
 // Pure `.ts` web facet for `igouss.smoke-consumer`.
-// ZERO React imports, ZERO `.tsx`, ZERO `defineEffectFeature` closure,
-// ZERO duplicate schemas, ZERO string slot IDs, ZERO `as { ... }` casts!
+// ZERO React imports, ZERO `.tsx`, ZERO registration wrappers, ZERO duplicate schemas!
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { BoltIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import * as Schema from "effect/Schema";
 import * as Command from "effect/ui/Command";
 import * as Html from "effect/ui/html/Html";
 import * as UiSchema from "effect/ui/UiSchema";
+import { type DomainCommandFailure, domainThingWeb } from "../../src/domain/web.ts";
 import {
-	type DomainCommandFailure,
-	domainThingWeb,
-	Elanor,
-	matchQueryResult,
-	PiKeptFromSchema,
-	PiUi,
-	registerThingPage,
-	Ui,
+	effectView,
+	matchChordQuery,
+	PiThingIdSchema,
+	PiWorkspaceIdSchema,
+	reactPortal,
 } from "../../src/web/index.ts";
 import { messages, SmokeDoc, SmokeDocView } from "./contract.ts";
 import type { NotesTooLong, TitleEmpty } from "./domain.ts";
 
-/** Fully typed client derived automatically from `SmokeDoc`, with zero-duplication optimistic prediction. */
-export const smokeWeb = domainThingWeb(SmokeDoc, {
-	optimistic: "predict",
-});
+export const smokeWeb = domainThingWeb(SmokeDoc, { optimistic: "predict" });
 
-// ---------------------------------------------------------------------------
-// Settings View — explicit `draft` + `save` tagged unions, zero flag soup
-// ---------------------------------------------------------------------------
+const Bolt = reactPortal(BoltIcon);
+
+const formatDomainError = (error: DomainCommandFailure<TitleEmpty | NotesTooLong>): string => {
+	if (error._tag === "DomainRejected") {
+		const rej = error.rejection;
+		if (rej._tag === "TitleEmpty") return "Title cannot be empty.";
+		if (rej._tag === "NotesTooLong") {
+			return `Notes too long (${String(rej.actualLength)} / ${String(rej.maxLength)} characters).`;
+		}
+		return "Rejected";
+	}
+	return error.message;
+};
 
 const SettingsDraft = Schema.Union([
 	Schema.TaggedStruct("Synced", {}),
@@ -37,13 +42,10 @@ const SettingsDraft = Schema.Union([
 	}),
 ]);
 
-const ActionStatus = Schema.Union([
+const SaveState = Schema.Union([
 	Schema.TaggedStruct("Idle", {}),
 	Schema.TaggedStruct("Saving", {}),
-	Schema.TaggedStruct("Failed", {
-		kind: Schema.Literals(["rejected", "refused", "failed"]),
-		message: Schema.String,
-	}),
+	Schema.TaggedStruct("Failed", { message: Schema.String }),
 ]);
 
 const SettingsMessage = UiSchema.TaggedEnum({
@@ -52,23 +54,19 @@ const SettingsMessage = UiSchema.TaggedEnum({
 	ResetDraft: {},
 	SavePressed: {},
 	SaveSucceeded: {},
-	SaveFailed: {
-		kind: Schema.Literals(["rejected", "refused", "failed"]),
-		message: Schema.String,
-	},
+	SaveFailed: { message: Schema.String },
 });
 
 export const SmokeDocSettings = Html.component({
 	name: "SmokeDocSettings",
 	props: Schema.Struct({
-		workspace: Schema.String,
-		thing: Schema.String,
+		workspace: PiWorkspaceIdSchema,
+		thing: PiThingIdSchema,
 		readOnly: Schema.optional(Schema.Boolean),
-		kept: Schema.optional(Schema.NullOr(PiKeptFromSchema)),
 	}),
 	model: Schema.Struct({
 		draft: SettingsDraft,
-		save: ActionStatus,
+		save: SaveState,
 	}),
 	message: SettingsMessage,
 	queries: {
@@ -113,16 +111,7 @@ export const SmokeDocSettings = Html.component({
 					}).pipe(
 						Command.match({
 							onSuccess: () => SettingsMessage.SaveSucceeded(),
-							onFailure: (error) =>
-								SettingsMessage.SaveFailed({
-									kind:
-										error._tag === "DomainRejected"
-											? "rejected"
-											: error._tag === "ChordRefusedError"
-												? "refused"
-												: "failed",
-									message: formatDomainError(error),
-								}),
+							onFailure: (error) => SettingsMessage.SaveFailed({ message: formatDomainError(error) }),
 						}),
 					),
 				);
@@ -132,104 +121,67 @@ export const SmokeDocSettings = Html.component({
 					draft: { _tag: "Synced" as const },
 					save: { _tag: "Idle" as const },
 				}),
-			SaveFailed: ({ kind, message: errMsg }) =>
-				$.evolve({
-					save: { _tag: "Failed" as const, kind, message: errMsg },
-				}),
+			SaveFailed: ({ message: errMsg }) =>
+				$.evolve({ save: { _tag: "Failed" as const, message: errMsg } }),
 		}),
 	view: (h, model) =>
-		matchQueryResult(h.queries.doc, {
-			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "smoke-settings", label: "Loading document..." })),
-			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Document not available." })),
-			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+		matchChordQuery(h.queries.doc, {
+			loading: () => h.div.class("eui-note").children("Loading document..."),
+			unavailable: () => h.div.class("eui-note").children("Document not available."),
+			failed: (error) => h.div.class("eui-error-line").children(error.message),
 			ready: (snap) => {
 				const effective = model.draft._tag === "Editing" ? model.draft : snap.data;
 				const isDirty = model.draft._tag === "Editing";
 				const isSaving = model.save._tag === "Saving";
 				const readOnly = h.props.readOnly === true || snap.can.edit === false;
-				return h.div(
-					Ui.UiCard(h, {
-						selectable: true,
-						children: [
-							Ui.UiStack(h, {
-								gap: "md",
-								children: [
-									Ui.UiRowHeading(h, { title: "Document Settings" }),
-									Ui.UiField(h, {
-										label: "Title",
-										id: `smoke-title-${h.props.thing}`,
-										children: [
-											Ui.UiTextInput(h, {
-												id: `smoke-title-${h.props.thing}`,
-												value: effective.title,
-												disabled: readOnly || isSaving,
-												onChange: (title) => SettingsMessage.TitleChanged({ title }),
-											}),
-										],
-									}),
-									Ui.UiField(h, {
-										label: "Notes",
-										id: `smoke-notes-${h.props.thing}`,
-										children: [
-											Ui.UiTextArea(h, {
-												id: `smoke-notes-${h.props.thing}`,
-												value: effective.notes,
-												disabled: readOnly || isSaving,
-												onChange: (notes) => SettingsMessage.NotesChanged({ notes }),
-											}),
-										],
-									}),
-									model.save._tag === "Failed"
-										? Elanor.Notice(h, {
-												semantic: "negative",
-												title:
-													model.save.kind === "rejected"
-														? "Validation rejected"
-														: model.save.kind === "refused"
-															? "Refused"
-															: "Save failed",
-												detail: model.save.message,
-											})
-										: null,
-									Ui.UiRow(h, {
-										gap: "xs",
-										justify: "end",
-										children: [
-											isDirty
-												? Ui.UiButton(h, {
-														hierarchy: "ghost",
-														disabled: isSaving,
-														onPress: SettingsMessage.ResetDraft(),
-														children: ["Reset"],
-													})
-												: null,
-											Ui.UiButton(h, {
-												hierarchy: "primary",
-												pending: isSaving,
-												disabled: readOnly || !isDirty,
-												onPress: SettingsMessage.SavePressed(),
-												children: ["Save"],
-											}),
-										],
-									}),
-								],
-							}),
-						],
-					}),
+				return h.div.class("eui-card eui-stack").attr("data-selectable", "").children(
+					h.h3("Document Settings"),
+					h.label.class("eui-stack").children(
+						h.span("Title"),
+						h.input
+							.class("eui-input")
+							.attr("id", `smoke-title-${h.props.thing}`)
+							.value(effective.title)
+							.disabled(readOnly || isSaving)
+							.on("input", (ev) => SettingsMessage.TitleChanged({ title: ev.value })),
+					),
+					h.label.class("eui-stack").children(
+						h.span("Notes"),
+						h.textarea
+							.class("eui-textarea")
+							.attr("id", `smoke-notes-${h.props.thing}`)
+							.value(effective.notes)
+							.disabled(readOnly || isSaving)
+							.on("input", (ev) => SettingsMessage.NotesChanged({ notes: ev.value })),
+					),
+					model.save._tag === "Failed"
+						? h.div.class("eui-error-line").attr("role", "alert").children(model.save.message)
+						: null,
+					h.div.class("eui-row").attr("data-justify", "end").children(
+						isDirty
+							? h.button
+									.class("eui-btn")
+									.disabled(isSaving)
+									.on("click", SettingsMessage.ResetDraft())
+									.children("Reset")
+							: null,
+						h.button
+							.class("eui-btn")
+							.attr("data-hierarchy", "primary")
+							.disabled(readOnly || !isDirty || isSaving)
+							.on("click", SettingsMessage.SavePressed())
+							.children(isSaving ? "Saving..." : "Save"),
+					),
 				);
 			},
 		}),
 });
 
-// ---------------------------------------------------------------------------
-// Status View
-// ---------------------------------------------------------------------------
-
 export const SmokeDocStatus = Html.component({
 	name: "SmokeDocStatus",
 	props: Schema.Struct({
-		workspace: Schema.String,
-		thing: Schema.String,
+		workspace: PiWorkspaceIdSchema,
+		thing: PiThingIdSchema,
 	}),
 	model: Schema.Struct({}),
 	message: Schema.Never,
@@ -243,30 +195,17 @@ export const SmokeDocStatus = Html.component({
 	init: () => ({}),
 	update: () => ({}),
 	view: (h) =>
-		matchQueryResult(h.queries.doc, {
-			loading: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Loading"] })),
-			unavailable: () => h.div(Ui.UiBadge(h, { tone: "neutral", children: ["Unavailable"] })),
-			failed: () => h.div(Ui.UiBadge(h, { tone: "negative", children: ["Error"] })),
+		matchChordQuery(h.queries.doc, {
+			loading: () => h.span.class("eui-badge").children("Loading"),
+			unavailable: () => h.span.class("eui-badge").children("Unavailable"),
+			failed: () => h.span.class("eui-badge").children("Error"),
 			ready: (snap) =>
-				h.div(
-					Ui.UiRow(h, {
-						gap: "xs",
-						align: "center",
-						children: [
-							Ui.UiBadge(h, {
-								tone: snap.data.enabled ? "positive" : "neutral",
-								children: [snap.data.enabled ? "Enabled" : "Disabled"],
-							}),
-							h.span.attr("data-selectable", "").children(snap.data.title),
-						],
-					}),
+				h.div.class("eui-row").children(
+					h.span.class("eui-badge").children(snap.data.enabled ? "Enabled" : "Disabled"),
+					h.span.attr("data-selectable", "").children(snap.data.title),
 				),
 		}),
 });
-
-// ---------------------------------------------------------------------------
-// Main Screen View — reads 1-wave hydrated `h.queries.doc`, inline Elanor + PiUi
-// ---------------------------------------------------------------------------
 
 const ScreenMessage = UiSchema.TaggedEnum({
 	FilterChanged: { query: Schema.String },
@@ -278,12 +217,12 @@ const ScreenMessage = UiSchema.TaggedEnum({
 export const SmokeDocScreen = Html.component({
 	name: "SmokeDocScreen",
 	props: Schema.Struct({
-		workspace: Schema.String,
-		thing: Schema.String,
+		workspace: PiWorkspaceIdSchema,
+		thing: PiThingIdSchema,
 	}),
 	model: Schema.Struct({
 		filter: Schema.String,
-		toggleState: ActionStatus,
+		toggle: SaveState,
 	}),
 	message: ScreenMessage,
 	queries: {
@@ -295,13 +234,13 @@ export const SmokeDocScreen = Html.component({
 }).make({
 	init: () => ({
 		filter: "",
-		toggleState: { _tag: "Idle" },
+		toggle: { _tag: "Idle" },
 	}),
 	update: ($, message) =>
 		ScreenMessage.match(message, {
 			FilterChanged: ({ query }) => $.evolve({ filter: query }),
 			TogglePressed: ({ enabled }) =>
-				$.evolve({ toggleState: { _tag: "Saving" as const } }).run(
+				$.evolve({ toggle: { _tag: "Saving" as const } }).run(
 					smokeWeb.commands.ToggleSmokeDoc.make({
 						workspace: $.props.workspace,
 						thing: $.props.thing,
@@ -313,73 +252,73 @@ export const SmokeDocScreen = Html.component({
 						}),
 					),
 				),
-			ToggleSucceeded: () => $.evolve({ toggleState: { _tag: "Idle" as const } }),
+			ToggleSucceeded: () => $.evolve({ toggle: { _tag: "Idle" as const } }),
 			ToggleFailed: ({ message: errMsg }) =>
-				$.evolve({ toggleState: { _tag: "Failed" as const, kind: "failed" as const, message: errMsg } }),
+				$.evolve({ toggle: { _tag: "Failed" as const, message: errMsg } }),
 		}),
 	view: (h, model) =>
-		matchQueryResult(h.queries.doc, {
-			loading: () => h.div(Ui.UiLoadingStatus(h, { key: "smoke-doc", label: "Loading smoke doc..." })),
-			unavailable: () => h.div(Ui.UiNotAvailable(h, { title: "Document not available." })),
-			failed: (error) => h.div(Ui.UiErrorLine(h, { message: error.message })),
+		matchChordQuery(h.queries.doc, {
+			loading: () => h.div.class("eui-note").children("Loading smoke doc..."),
+			unavailable: () => h.div.class("eui-note").children("Document not available."),
+			failed: (error) => h.div.class("eui-error-line").children(error.message),
 			ready: (snap) => {
-				const isSaving = model.toggleState._tag === "Saving";
+				const isSaving = model.toggle._tag === "Saving";
 				const noteMatches =
 					model.filter.trim().length === 0 ||
 					snap.data.notes.toLowerCase().includes(model.filter.trim().toLowerCase());
-				return h.div(
-					Ui.UiCard(h, {
-						selectable: true,
-						children: [
-							Ui.UiStack(h, {
-								gap: "md",
-								children: [
-									Ui.UiRow(h, {
-										justify: "between",
-										align: "center",
-										children: [
-											Ui.UiRow(h, {
-												gap: "xs",
-												align: "center",
-												children: [
-													PiUi.Icon(h, { name: "bolt" }),
-													h.h2.attr("data-selectable", "").children(snap.data.title),
-												],
-											}),
-											Elanor.Chip(h, {
-												label: snap.data.enabled ? "Enabled" : "Disabled",
-												semantic: snap.data.enabled ? "positive" : "neutral",
-											}),
-										],
-									}),
-									Ui.UiSearchField(h, {
-										value: model.filter,
-										placeholder: "Filter notes...",
-										clearLabel: "Clear filter",
-										onChange: (query) => ScreenMessage.FilterChanged({ query }),
-									}),
-									noteMatches
-										? h.p.attr("data-selectable", "").children(snap.data.notes)
-										: Ui.UiRowNote(h, { children: ["No matching notes."] }),
-									model.toggleState._tag === "Failed"
-										? Ui.UiErrorLine(h, { message: model.toggleState.message })
-										: null,
-									Ui.UiButton(h, {
-										hierarchy: "primary",
-										pending: isSaving,
-										disabled: snap.can.edit === false,
-										onPress: ScreenMessage.TogglePressed({ enabled: !snap.data.enabled }),
-										children: [snap.data.enabled ? "Disable" : "Enable"],
-									}),
-								],
-							}),
-						],
-					}),
+				return h.div.class("eui-card eui-stack").attr("data-selectable", "").children(
+					h.div.class("eui-row").attr("data-justify", "between").children(
+						h.div.class("eui-row").children(
+							Bolt(h, {}),
+							h.h2.attr("data-selectable", "").children(snap.data.title),
+						),
+						h.span.class("eui-badge").children(snap.data.enabled ? "Enabled" : "Disabled"),
+					),
+					h.input
+						.class("eui-input")
+						.attr("type", "search")
+						.attr("placeholder", "Filter notes...")
+						.value(model.filter)
+						.on("input", (ev) => ScreenMessage.FilterChanged({ query: ev.value })),
+					noteMatches
+						? h.p.attr("data-selectable", "").children(snap.data.notes)
+						: h.div.class("eui-note").children("No matching notes."),
+					model.toggle._tag === "Failed"
+						? h.div.class("eui-error-line").children(model.toggle.message)
+						: null,
+					h.button
+						.class("eui-btn")
+						.attr("data-hierarchy", "primary")
+						.disabled(snap.can.edit === false || isSaving)
+						.on("click", ScreenMessage.TogglePressed({ enabled: !snap.data.enabled }))
+						.children(snap.data.enabled ? "Disable" : "Enable"),
 				);
 			},
 		}),
 });
 
+const SmokeDocScreenView = effectView(SmokeDocScreen, { layer: smokeWeb.layer });
+const SmokeDocSettingsView = effectView(SmokeDocSettings, { layer: smokeWeb.layer });
+const SmokeDocStatusView = effectView(SmokeDocStatus, { layer: smokeWeb.layer });
+
 export default defineFacet((_host, self) => {
-	// TODO
+	self.contribute(Translations, messages.translations);
+	thingPage(self, SmokeDoc, {
+		title: messages.message("kindTitle"),
+		icon: BoltIcon,
+		views: [
+			{
+				id: SmokeDocView,
+				title: messages.message("viewTitle"),
+				area: "main",
+				component: SmokeDocScreenView,
+			},
+		],
+		settings: {
+			component: SmokeDocSettingsView,
+		},
+		status: {
+			component: SmokeDocStatusView,
+		},
+	});
 });

@@ -5,7 +5,7 @@ or {
 		register_diagnostic(span=$match, message="Legacy v1 defineEffectFeature(...) god-bag closure is forbidden; use direct Effect/Effect UI imports.", severity="error")
 	},
 	`ReactSlot($...)` as $match where {
-		register_diagnostic(span=$match, message="Legacy v1 ReactSlot(...) is forbidden; use PortalRegistry / Elanor.* / PiUi.* inline portals.", severity="error")
+		register_diagnostic(span=$match, message="Legacy v1 ReactSlot(...) is forbidden; use reactPortal(Component).", severity="error")
 	},
 	`new MessageChannel($...)` as $match where {
 		register_diagnostic(span=$match, message="Avoid raw MessageChannel in facets/runtime code (leaks ref'd MessagePort handles in Node.js).", severity="error")

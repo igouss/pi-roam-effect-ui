@@ -16,9 +16,9 @@
 							"effect": "Import Effect subpaths (e.g. \"effect/Effect\", \"effect/Layer\", \"effect/Schema\") instead of the root \"effect\" barrel, which pulls in ConfigProvider's import.meta and fails Chord's esbuild check.",
 							"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets: it uses import.meta and fails Chord's esbuild check.",
 							"effect/ui/kit": "Import direct subpaths (e.g. \"effect/ui/kit/Button\") instead of the \"effect/ui/kit\" barrel.",
-							"@alchemy.run/domain": "Import Chord-safe subpaths via \"igouss-effect-ui/domain\" (or @alchemy.run/domain/<Block>) instead of the root barrel, which pulls in ConfigProvider's import.meta.",
-							"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in Chord facets: it pulls in alchemy/Output -> effect/ConfigProvider import.meta.",
-							"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools: it pulls in srcdoc and 127.0.0.1:4774 (CSP violation). Use @effect/ui-devtools/Inspector.",
+							"@alchemy.run/domain": "Import Chord-safe subpaths via \"igouss-effect-ui/domain\" instead of the root barrel, which pulls in ConfigProvider's import.meta.",
+							"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in Chord facets: it pulls in effect/ConfigProvider import.meta.",
+							"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools: its srcdoc iframe and 127.0.0.1:4774 violate Pi Roam CSP. Use @effect/ui-devtools/Inspector.",
 							"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord\" so host externals share WeakMap contract identity."
 						},
 						"patterns": [
@@ -52,21 +52,10 @@
 		{
 			"includes": [
 				"src/web/**/*.ts",
-				"src/kit/**/*.ts",
-				"src/services/**/*.ts",
-				"src/platform.ts",
-				"src/platform-types.ts",
-				"src/portal.ts",
-				"src/query.ts",
-				"src/query-lists.ts",
-				"src/command.ts",
-				"src/subscription.ts",
+				"src/domain/web.ts",
 				"plugins/**/web.ts",
 				"plugins/**/contract.web.ts",
 				"plugins/effect-ui-devtools/browser-sink.ts",
-				"plugins/effect-ui-devtools/inspector-views.ts",
-				"plugins/effect-ui-devtools/inspector-settings.ts",
-				"plugins/effect-ui-devtools/webmcp.ts",
 				"examples/**/web.ts"
 			],
 			"linter": {
@@ -77,19 +66,19 @@
 							"options": {
 								"paths": {
 									"effect": "Import Effect subpaths instead of the root \"effect\" barrel.",
-									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets (import.meta fails Chord esbuild).",
+									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets.",
 									"effect/ui/kit": "Import direct subpaths (e.g. \"effect/ui/kit/Button\") instead of the barrel.",
 									"@alchemy.run/domain": "Do not import @alchemy.run/domain in web/browser modules.",
 									"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in web/browser modules.",
 									"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools (CSP violation). Use @effect/ui-devtools/Inspector.",
-									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord\".",
+									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\".",
 									"@earendil-works/pi-roam/v1/server": "Web/browser modules must not import /v1/server.",
 									"@earendil-works/pi-roam/v1/worker": "Web/browser modules must not import /v1/worker."
 								},
 								"patterns": [
 									{
 										"group": ["@earendil-works/chord/*"],
-										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord/*\"."
+										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\"."
 									},
 									{
 										"group": ["@earendil-works/pi-roam/v1/worker/*"],
@@ -97,7 +86,7 @@
 									},
 									{
 										"group": ["@alchemy.run/domain/*"],
-										"message": "Web/browser modules must not import @alchemy.run/domain/* (re-export types via src/domain/types.ts)."
+										"message": "Web/browser modules must not import @alchemy.run/domain/* directly."
 									},
 									{
 										"group": ["node:*"],
@@ -111,7 +100,7 @@
 			}
 		},
 		{
-			"includes": ["src/worker/**/*.ts", "plugins/**/worker.ts", "examples/**/worker.ts"],
+			"includes": ["src/worker/**/*.ts", "src/domain/worker.ts", "plugins/**/worker.ts", "examples/**/worker.ts"],
 			"linter": {
 				"rules": {
 					"style": {
@@ -120,12 +109,12 @@
 							"options": {
 								"paths": {
 									"effect": "Import Effect subpaths instead of the root \"effect\" barrel.",
-									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets (import.meta fails Chord esbuild).",
+									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets.",
 									"effect/ui/kit": "Worker modules must not import effect/ui/kit.",
 									"@alchemy.run/domain": "Worker modules must not import @alchemy.run/domain.",
 									"@alchemy.run/domain/Model": "Worker modules must not import @alchemy.run/domain/Model.",
-									"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools.",
-									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord\".",
+									"@effect/ui-devtools/DevTools": "Worker modules must not import @effect/ui-devtools/DevTools.",
+									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\".",
 									"@earendil-works/pi-roam/v1/server": "Worker modules must not import /v1/server.",
 									"@earendil-works/pi-roam/v1/web": "Worker modules must not import /v1/web.",
 									"@earendil-works/pi-roam/v1/web/kit": "Worker modules must not import /v1/web/kit.",
@@ -136,7 +125,7 @@
 								"patterns": [
 									{
 										"group": ["@earendil-works/chord/*"],
-										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord/*\"."
+										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\"."
 									},
 									{
 										"group": ["@earendil-works/pi-roam/v1/web/*"],
@@ -162,14 +151,7 @@
 			}
 		},
 		{
-			"includes": [
-				"src/server/**/*.ts",
-				"plugins/**/server.ts",
-				"plugins/effect-ui-devtools/inspector-backend.ts",
-				"plugins/effect-ui-devtools/inspector-queries.ts",
-				"plugins/effect-ui-devtools/inspector-types.ts",
-				"examples/**/server.ts"
-			],
+			"includes": ["src/server/**/*.ts", "src/domain/server.ts", "plugins/**/server.ts", "examples/**/server.ts"],
 			"linter": {
 				"rules": {
 					"style": {
@@ -178,12 +160,12 @@
 							"options": {
 								"paths": {
 									"effect": "Import Effect subpaths instead of the root \"effect\" barrel.",
-									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets (import.meta fails Chord esbuild).",
+									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets.",
 									"effect/ui/kit": "Server modules must not import effect/ui/kit.",
 									"@alchemy.run/domain": "Import Chord-safe subpaths via \"igouss-effect-ui/domain\" instead of the root barrel.",
 									"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in facets.",
 									"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools. Use @effect/ui-devtools/Inspector.",
-									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord\".",
+									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\".",
 									"@earendil-works/pi-roam/v1/web": "Server modules must not import /v1/web.",
 									"@earendil-works/pi-roam/v1/web/kit": "Server modules must not import /v1/web/kit.",
 									"@earendil-works/pi-roam/v1/worker": "Server modules must not import /v1/worker.",
@@ -194,7 +176,7 @@
 								"patterns": [
 									{
 										"group": ["@earendil-works/chord/*"],
-										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord/*\"."
+										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\"."
 									},
 									{
 										"group": ["@earendil-works/pi-roam/v1/web/*"],
@@ -229,24 +211,21 @@
 							"options": {
 								"paths": {
 									"effect": "Import Effect subpaths instead of the root \"effect\" barrel.",
-									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets (import.meta fails Chord esbuild).",
+									"effect/ConfigProvider": "Do not import effect/ConfigProvider in facets.",
 									"effect/ui/kit": "Import direct subpaths (e.g. \"effect/ui/kit/Button\") instead of the barrel.",
 									"@alchemy.run/domain": "Do not import @alchemy.run/domain in consumer web facets.",
 									"@alchemy.run/domain/Model": "Do not import @alchemy.run/domain/Model in consumer web facets.",
 									"@effect/ui-devtools/DevTools": "Do not import @effect/ui-devtools/DevTools.",
-									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord\".",
+									"@earendil-works/chord": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\".",
 									"@earendil-works/pi-roam/v1/server": "Consumer web facets must not import /v1/server.",
 									"@earendil-works/pi-roam/v1/worker": "Consumer web facets must not import /v1/worker.",
-									"@earendil-works/pi-roam/v1/web": "Consumer web facets stay pure Effect UI; use igouss-effect-ui/web helpers instead of /v1/web.",
-									"@earendil-works/pi-roam/v1/web/kit": "Consumer web facets stay pure Effect UI; use igouss-effect-ui/web helpers instead of /v1/web/kit.",
 									"react": "Consumer web facets must have zero React imports.",
-									"react-dom": "Consumer web facets must have zero React imports.",
-									"@earendil-works/elanor-react": "Consumer web facets must use igouss-effect-ui/web Elanor portals instead of @earendil-works/elanor-react."
+									"react-dom": "Consumer web facets must have zero React imports."
 								},
 								"patterns": [
 									{
 										"group": ["@earendil-works/chord/*"],
-										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\" instead of \"@earendil-works/chord/*\"."
+										"message": "Import Chord APIs from \"@earendil-works/pi-roam/v1*\"."
 									},
 									{
 										"group": ["@earendil-works/pi-roam/v1/worker/*"],
@@ -272,7 +251,7 @@
 			}
 		},
 		{
-			"includes": ["domain/**/*.ts", "test/**/*.ts"],
+			"includes": ["test/**/*.ts"],
 			"linter": {
 				"rules": {
 					"style": {

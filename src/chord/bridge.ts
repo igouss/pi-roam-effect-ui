@@ -1,0 +1,583 @@
+// Thin Chord <-> Effect runtime bridge.
+// Delegates wire-hold sharing to Chord's host `RemoteObject` table and caching /
+// 30s linger / reconnect / patching to Effect UI's `Query.Cache`.
+
+import {
+	BACKGROUND_CONTEXT,
+	type Context,
+	type Contract,
+	type EventMember,
+	type FollowedName,
+	type Host,
+	isChordError,
+	type NativeWatchable,
+	type ParamsOf,
+	type PiRoamPrincipal,
+	type Reference,
+	type RefState,
+	type TickName,
+	ticksOf,
+	type Watchable,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
+import * as Cause from "effect/Cause";
+import * as ContextTag from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import type * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as Query from "effect/ui/Query";
+import {
+	type ChordErrorValue,
+	ChordFailedError,
+	ChordUnavailableError,
+	toChordError,
+	toChordUnavailable,
+} from "./errors.ts";
+
+/** Ambient Chord host service (page, server, or worker). */
+export class PiHost extends ContextTag.Service<PiHost, Host<PiRoamPrincipal>>()(
+	"igouss.effect-ui/PiHost",
+) {}
+
+/** Ambient Chord call `Context` preserved across `runChordEffect`. */
+export class CurrentChordCtx extends ContextTag.Service<CurrentChordCtx, Context>()(
+	"igouss.effect-ui/CurrentChordCtx",
+) {}
+
+type MembersOf<R> = Omit<R, "state" | "release" | "retry" | "granted">;
+
+/** State member names of contract `C`. */
+export type StateNameOf<C extends Contract> = string extends C["name"]
+	? string
+	: {
+			[M in keyof MembersOf<Reference<C>>]-?: NonNullable<MembersOf<Reference<C>>[M]> extends Watchable<unknown>
+				? M
+				: never;
+		}[keyof MembersOf<Reference<C>>] &
+			string;
+
+/** Value type of state member `M` on contract `C`. */
+export type StateValueOf<C extends Contract, M extends StateNameOf<C>> = string extends C["name"]
+	? unknown
+	: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends Watchable<infer T>
+		? T
+		: never;
+
+/** Method names of contract `C`. */
+export type MethodNameOf<C extends Contract> = string extends C["name"]
+	? string
+	: {
+			[M in keyof MembersOf<Reference<C>>]-?: NonNullable<MembersOf<Reference<C>>[M]> extends (
+				...args: never[]
+			) => unknown
+				? M
+				: never;
+		}[keyof MembersOf<Reference<C>>] &
+			string;
+
+/** Event member names of contract `C`. */
+export type EventNameOf<C extends Contract> = string extends C["name"]
+	? string
+	: {
+			[M in keyof MembersOf<Reference<C>>]-?: NonNullable<MembersOf<Reference<C>>[M]> extends EventMember<unknown>
+				? M
+				: never;
+		}[keyof MembersOf<Reference<C>>] &
+			string;
+
+/** Payload type of event member `E` on contract `C`. */
+export type EventPayloadOf<C extends Contract, E extends EventNameOf<C>> = string extends C["name"]
+	? unknown
+	: NonNullable<MembersOf<Reference<C>>[E & keyof MembersOf<Reference<C>>]> extends EventMember<infer P>
+		? P
+		: never;
+
+/** Serializable snapshot emitted by `watchHold`: read state values + granted tick booleans. */
+export type ChordSnapshot<C extends Contract, R extends readonly StateNameOf<C>[]> = {
+	readonly data: { readonly [M in R[number]]: StateValueOf<C, M> };
+	readonly can: { readonly [T in TickName<C>]: boolean };
+};
+
+/**
+ * Runs an `Effect` inside a Chord callback, bridging `ctx.abortSignal` directly
+ * to `Fiber.interruptFork` and providing `CurrentChordCtx`.
+ */
+export function runChordEffect<A, E, R>(
+	ctx: Context,
+	effect: Effect.Effect<A, E, R>,
+	runtime?: ManagedRuntime.ManagedRuntime<Exclude<R, CurrentChordCtx>, never>,
+): Promise<A> {
+	const signal = ctx.abortSignal;
+	if (signal?.aborted) {
+		return Promise.reject(
+			signal.reason instanceof Error ? signal.reason : new Error("Chord context already aborted"),
+		);
+	}
+	const scoped = Effect.provideService(effect, CurrentChordCtx, ctx) as Effect.Effect<
+		A,
+		E,
+		Exclude<R, CurrentChordCtx>
+	>;
+	const fiber =
+		runtime !== undefined
+			? runtime.runFork(scoped)
+			: Effect.runFork(scoped as Effect.Effect<A, E, never>);
+
+	return new Promise<A>((resolve, reject) => {
+		const onAbort = () => {
+			Effect.runFork(Fiber.interrupt(fiber));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		fiber.addObserver((exit) => {
+			signal?.removeEventListener("abort", onAbort);
+			if (Exit.isSuccess(exit)) {
+				resolve(exit.value);
+				return;
+			}
+			const failure = Cause.findErrorOption(exit.cause);
+			if (Option.isSome(failure)) {
+				reject(failure.value);
+				return;
+			}
+			if (Cause.hasInterruptsOnly(exit.cause)) {
+				reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
+				return;
+			}
+			reject(Cause.squash(exit.cause));
+		});
+	});
+}
+
+/** Converts any Chord `Watchable<T>` or `NativeWatchable<T>` into an Effect `Stream`. */
+export function watchWatchable<T>(
+	source: Watchable<T> | NativeWatchable<T>,
+): Stream.Stream<T, ChordErrorValue> {
+	return Stream.callback<T, ChordErrorValue>((queue) =>
+		Effect.gen(function* () {
+			const ac = new AbortController();
+			let activeHandle: { stop(): Promise<unknown> } | undefined;
+
+			yield* Effect.addFinalizer(() =>
+				Effect.sync(() => {
+					ac.abort();
+					void activeHandle?.stop();
+				}),
+			);
+
+			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+			void source
+				.watch(ctx)
+				.then((handle) => {
+					if (ac.signal.aborted) {
+						void handle.stop();
+						return;
+					}
+					activeHandle = handle;
+					Queue.offerUnsafe(queue, handle.value);
+					void handle.closed.then((end) => {
+						if (ac.signal.aborted) return;
+						if (end.kind === "failed") {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+						} else {
+							Queue.endUnsafe(queue);
+						}
+					});
+					handle.start(async (call) => {
+						if (ac.signal.aborted) return;
+						if (call.kind === "value") {
+							Queue.offerUnsafe(queue, call.value);
+						} else {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
+						}
+					});
+				})
+				.catch((err) => {
+					if (!ac.signal.aborted) Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+				});
+		}),
+	);
+}
+
+type WatchEvent<S> =
+	| { readonly _tag: "Value"; readonly value: S }
+	| { readonly _tag: "Reconnecting" }
+	| { readonly _tag: "Revoked"; readonly error: ChordUnavailableError };
+
+function buildCanMap(contract: Contract, granted: ReadonlySet<string> | undefined): Record<string, boolean> {
+	const out: Record<string, boolean> = {};
+	for (const tick of Object.keys(ticksOf(contract))) {
+		out[tick] = granted?.has(tick) === true;
+	}
+	return out;
+}
+
+/**
+ * Watches a Chord object via `host.hold(...)` as a live Effect `Stream`.
+ * Joins Chord's shared `RemoteObject` (zero duplicate wire holds), emits
+ * `Query.reconnecting` on transient drops, and runs `Query.clearSuccess` on
+ * revocation/denial so stale restricted data disappears immediately.
+ */
+export function watchHold<C extends Contract, const R extends readonly StateNameOf<C>[]>(
+	contract: C,
+	params: ParamsOf<C>,
+	options: {
+		readonly read: R;
+		readonly follow?: readonly FollowedName<C>[] | undefined;
+	},
+): Stream.Stream<ChordSnapshot<C, R>, ChordErrorValue, PiHost> {
+	const raw = Stream.callback<WatchEvent<ChordSnapshot<C, R>>, ChordErrorValue, PiHost>((queue) =>
+		Effect.gen(function* () {
+			const host = yield* PiHost;
+			const ac = new AbortController();
+			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+			const follow = options.follow;
+
+			let ref: Reference<C>;
+			try {
+				ref = host.hold(
+					contract,
+					params,
+					ctx,
+					follow !== undefined && follow.length > 0 ? { follow } : undefined,
+				);
+			} catch (err) {
+				Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+				return;
+			}
+
+			const memberWatches = new Map<string, { readonly member: object; readonly stop: () => void }>();
+			let stateStop: (() => void) | undefined;
+			let closed = false;
+			let wasLive = false;
+			let lastGranted: ReadonlySet<string> | undefined;
+			let lastValues: ReadonlyArray<unknown> | undefined;
+
+			const cleanup = () => {
+				if (closed) return;
+				closed = true;
+				ac.abort();
+				stateStop?.();
+				for (const w of memberWatches.values()) w.stop();
+				memberWatches.clear();
+				ref.release();
+			};
+
+			yield* Effect.addFinalizer(() => Effect.sync(cleanup));
+
+			const members = ref as unknown as Readonly<Record<string, Watchable<unknown> | undefined>>;
+
+			const syncMemberWatches = () => {
+				if (closed) return;
+				for (const name of options.read) {
+					const m = members[name];
+					const existing = memberWatches.get(name);
+					if (existing?.member === m) continue;
+					existing?.stop();
+					memberWatches.delete(name);
+					if (m === undefined) continue;
+
+					const mac = new AbortController();
+					let handle: { stop(): Promise<unknown> } | undefined;
+					const stop = () => {
+						mac.abort();
+						void handle?.stop();
+					};
+					memberWatches.set(name, { member: m, stop });
+					void m
+						.watch(withAbortSignal(mac.signal, BACKGROUND_CONTEXT))
+						.then((h) => {
+							if (mac.signal.aborted || closed) {
+								void h.stop();
+								return;
+							}
+							handle = h;
+							evaluate();
+							h.start(async (call) => {
+								if (mac.signal.aborted || closed) return;
+								if (call.kind === "failed") {
+									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
+								} else {
+									evaluate();
+								}
+							});
+						})
+						.catch((err) => {
+							if (mac.signal.aborted || closed) return;
+							if (isChordError(err) && err.code === "not_ready") return;
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+						});
+				}
+			};
+
+			const evaluate = () => {
+				if (closed) return;
+				const state: RefState = ref.state.value;
+				if (state.kind === "loading") {
+					if (wasLive) Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+					return;
+				}
+				if (state.kind === "failed") {
+					if (state.cause.kind === "transient" || state.cause.kind === "waiting") {
+						if (wasLive) Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+						return;
+					}
+					if (state.cause.kind === "denied") {
+						Queue.offerUnsafe(queue, {
+							_tag: "Revoked",
+							error: toChordUnavailable(state.cause.error),
+						});
+						return;
+					}
+					Queue.failCauseUnsafe(queue, Cause.fail(toChordError(state.cause.error)));
+					return;
+				}
+				if (state.kind === "ended") {
+					Queue.offerUnsafe(queue, { _tag: "Revoked", error: toChordUnavailable(state.error) });
+					return;
+				}
+
+				syncMemberWatches();
+
+				const values: unknown[] = [];
+				const data: Record<string, unknown> = {};
+				for (const name of options.read) {
+					const m = members[name];
+					if (m === undefined) {
+						Queue.offerUnsafe(queue, {
+							_tag: "Revoked",
+							error: new ChordUnavailableError({ message: `Member "${name}" is not granted` }),
+						});
+						return;
+					}
+					try {
+						const v = m.value;
+						values.push(v);
+						data[name] = v;
+					} catch (err) {
+						if (isChordError(err) && err.code === "not_ready") return;
+						Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+						return;
+					}
+				}
+
+				const granted = (ref as { readonly granted?: ReadonlySet<string> }).granted;
+				if (
+					wasLive &&
+					lastGranted === granted &&
+					lastValues !== undefined &&
+					lastValues.length === values.length &&
+					values.every((v, i) => Object.is(v, lastValues![i]))
+				) {
+					return;
+				}
+
+				wasLive = true;
+				lastGranted = granted;
+				lastValues = values;
+				const snapshot = {
+					data,
+					can: buildCanMap(contract, granted),
+				} as unknown as ChordSnapshot<C, R>;
+				Queue.offerUnsafe(queue, { _tag: "Value", value: snapshot });
+			};
+
+			// Follow `ref.state` immediately.
+			evaluate();
+			void ref.state
+				.watch(ctx)
+				.then((h) => {
+					if (closed) {
+						void h.stop();
+						return;
+					}
+					stateStop = () => void h.stop();
+					evaluate();
+					void h.closed.then(() => {
+						if (!closed) {
+							Queue.offerUnsafe(queue, { _tag: "Revoked", error: toChordUnavailable(undefined) });
+						}
+					});
+					h.start(async () => {
+						if (!closed) evaluate();
+					});
+				})
+				.catch((err) => {
+					if (!closed) Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+				});
+		}),
+	);
+
+	// Run `Query.reconnecting` / `Query.clearSuccess` directly on the stream's fiber.
+	return raw.pipe(
+		Stream.flatMap((ev): Stream.Stream<ChordSnapshot<C, R>, ChordErrorValue> => {
+			if (ev._tag === "Value") return Stream.make(ev.value);
+			if (ev._tag === "Reconnecting") return Stream.drain(Stream.fromEffect(Query.reconnecting));
+			return Stream.fromEffect(Query.clearSuccess.pipe(Effect.andThen(Effect.fail(ev.error))));
+		}),
+	);
+}
+
+/** Waits until `ref` becomes live (instantaneous when already live on a shared `RemoteObject`). */
+function waitLive<C extends Contract>(ref: Reference<C>): Effect.Effect<void, ChordErrorValue> {
+	return Effect.callback<void, ChordErrorValue>((resume) => {
+		const check = (state: RefState): boolean => {
+			if (state.kind === "live") {
+				resume(Effect.void);
+				return true;
+			}
+			if (state.kind === "failed") {
+				if (state.cause.kind === "denied") {
+					resume(Effect.fail(toChordUnavailable(state.cause.error)));
+					return true;
+				}
+				if (state.cause.kind === "broken") {
+					resume(Effect.fail(toChordError(state.cause.error)));
+					return true;
+				}
+			}
+			if (state.kind === "ended") {
+				resume(Effect.fail(toChordUnavailable(state.error)));
+				return true;
+			}
+			return false;
+		};
+
+		if (check(ref.state.value)) return;
+
+		const ac = new AbortController();
+		let handle: { stop(): Promise<unknown> } | undefined;
+		void ref.state
+			.watch(withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
+			.then((h) => {
+				if (ac.signal.aborted) {
+					void h.stop();
+					return;
+				}
+				handle = h;
+				if (check(h.value)) {
+					void h.stop();
+					return;
+				}
+				h.start(async (call) => {
+					if (ac.signal.aborted) return;
+					if (call.kind === "value" && check(call.value)) {
+						void h.stop();
+					} else if (call.kind === "failed") {
+						resume(Effect.fail(toChordError(call.error)));
+						void h.stop();
+					}
+				});
+			})
+			.catch((err) => {
+				if (!ac.signal.aborted) resume(Effect.fail(toChordError(err)));
+			});
+
+		return Effect.sync(() => {
+			ac.abort();
+			void handle?.stop();
+		});
+	});
+}
+
+/**
+ * Calls method `methodName` on `contract(params)`.
+ * Takes a short-lived binding on Chord's shared `RemoteObject` (0 wire cost when
+ * already held, and keeps the object alive until the call settles) and bridges
+ * Effect interruption directly to `ctx.abortSignal`.
+ */
+export function callHold<C extends Contract, M extends MethodNameOf<C>, Res = unknown>(
+	contract: C,
+	params: ParamsOf<C>,
+	methodName: M,
+	args?: unknown,
+): Effect.Effect<Res, ChordErrorValue, PiHost> {
+	return Effect.scoped(
+		Effect.gen(function* () {
+			const host = yield* PiHost;
+			const ref = yield* Effect.acquireRelease(
+				Effect.try({
+					try: () => host.hold(contract, params, BACKGROUND_CONTEXT),
+					catch: toChordError,
+				}),
+				(r) => Effect.sync(() => r.release()),
+			);
+			yield* waitLive(ref);
+
+			const fn = (ref as unknown as Readonly<Record<string, unknown>>)[methodName];
+			if (typeof fn !== "function") {
+				return yield* new ChordUnavailableError({
+					message: `Method "${methodName}" is not granted`,
+				});
+			}
+
+			return yield* Effect.callback<Res, ChordErrorValue>((resume) => {
+				const ac = new AbortController();
+				const callCtx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+				const call =
+					args === undefined
+						? (fn as (ctx: Context) => Promise<Res>)(callCtx)
+						: (fn as (a: unknown, ctx: Context) => Promise<Res>)(args, callCtx);
+				void Promise.resolve(call).then(
+					(value) => resume(Effect.succeed(value)),
+					(err) => {
+						if (!ac.signal.aborted) resume(Effect.fail(toChordError(err)));
+					},
+				);
+				return Effect.sync(() => ac.abort());
+			});
+		}),
+	);
+}
+
+/** Subscribes to a Chord `EventMember` as an Effect `Stream`. */
+export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
+	contract: C,
+	params: ParamsOf<C>,
+	eventName: E,
+): Stream.Stream<EventPayloadOf<C, E>, ChordErrorValue, PiHost> {
+	return Stream.callback<EventPayloadOf<C, E>, ChordErrorValue, PiHost>((queue) =>
+		Effect.gen(function* () {
+			const host = yield* PiHost;
+			const ref = yield* Effect.acquireRelease(
+				Effect.try({
+					try: () => host.hold(contract, params, BACKGROUND_CONTEXT),
+					catch: toChordError,
+				}),
+				(r) => Effect.sync(() => r.release()),
+			);
+			yield* waitLive(ref);
+
+			const member = (ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>)[
+				eventName
+			];
+			if (member === undefined) {
+				return yield* new ChordUnavailableError({
+					message: `Event "${eventName}" is not granted`,
+				});
+			}
+
+			const ac = new AbortController();
+			const sub = yield* Effect.tryPromise({
+				try: () =>
+					member.on(
+						async (envelope) => {
+							Queue.offerUnsafe(queue, envelope.value);
+						},
+						withAbortSignal(ac.signal, BACKGROUND_CONTEXT),
+					),
+				catch: toChordError,
+			});
+
+			yield* Effect.addFinalizer(() =>
+				Effect.sync(() => {
+					ac.abort();
+					void sub.stop();
+				}),
+			);
+		}),
+	);
+}

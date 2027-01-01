@@ -1,125 +1,381 @@
-// Server facet for `igouss.effect-ui-devtools`: hosts the `@effect/ui-devtools`
-// Inspector ring buffer, persists per-Thing config via `thingValue`, and manages
-// live per-Thing telemetry backends inside a host-served `local` object.
+// Thin server facet for `igouss.effect-ui-devtools`.
+// Delegates ring buffering, session/instance tracking, causal chains, and
+// Model diffing directly to `@effect/ui-devtools/Inspector`, persisting only
+// `InspectorConfig` in `thingValue` and pushing control requests via Chord
+// `events.controlRequested` (zero polling).
 
 import {
-	type ComposeContext,
-	contribute,
 	defineFacet,
-	type FacetHost,
+	forbidden,
 	invalid,
-	type PiRoamPrincipal,
-	type RegistryTable,
-	type ThingId,
-	untilAborted,
+	type JsonValue,
+	uuidv7,
 } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
-import * as Context from "effect/Context";
+import * as Inspector from "@effect/ui-devtools/Inspector";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as ManagedRuntime from "effect/ManagedRuntime";
-import { makeState, modifyState, getState as readRefState } from "../../src/state.ts";
+import type * as MessageLog from "effect/ui/MessageLog";
+import { runChordEffect } from "../../src/server/index.ts";
 import {
 	DEFAULT_INSPECTOR_CONFIG,
 	EffectUiInspector,
-	InspectorConfig,
+	type InspectorConfig,
 	type InspectorControlRequest,
+	type InspectorControlResult,
+	type InspectorPath,
+	type InspectorSessionSummary,
+	InspectorConfigValue,
 } from "./contract.ts";
-import {
-	createInspectorBackend,
-	type InspectorBackend,
-	type InspectorBackendOptions,
-	type InspectorStateSnapshot,
-} from "./inspector-backend.ts";
-import { messages } from "./messages.ts";
-import { effectUiDevtoolsPlugin } from "./plugin.ts";
 
-export { createInspectorBackend, type InspectorBackend, type InspectorBackendOptions, type InspectorStateSnapshot };
+const MESSAGE_TAGS = new Set(["Waiting", "Mounted", "Update", "Failed", "LayerFailed"]);
+const COMMAND_TAGS = new Set([
+	"CommandStarted",
+	"CommandAwaiting",
+	"CommandEnded",
+	"CommandInterrupted",
+	"CommandDropped",
+]);
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const CONTROL_TIMEOUT_MS = 5_000;
 
-/** Durable per-Thing configuration stored by Pi Roam's `thingValue`. */
-export const InspectorConfigValue = effectUiDevtoolsPlugin.thingValue(EffectUiInspector, "config", {
-	version: 1,
-	schema: InspectorConfig,
-	empty: DEFAULT_INSPECTOR_CONFIG,
-});
-
-// ---------------------------------------------------------------------------
-// Host-served local runtime object (matching Pi Roam `plugins/terminals/host.ts`)
-// ---------------------------------------------------------------------------
-
-export interface InspectorHostService {
-	readonly backendFor: (thing: ThingId, initialConfig?: InspectorConfig) => InspectorBackend;
-	readonly retire: (thing: ThingId) => void;
+interface SessionMeta {
+	app: string | null;
+	connected: boolean;
+	pausedAtSeq: number | null;
+	webMcpRegistered: boolean;
+	lastIngestedSeq: number;
 }
 
-/** Effect service owning the live per-Thing `InspectorBackend` map for a host lifetime. */
-export class InspectorHost extends Context.Service<InspectorHost, InspectorHostService>()(
-	"igouss.effect-ui-devtools/InspectorHost",
-) {}
-
-const InspectorHostRegistry = effectUiDevtoolsPlugin.registry<
-	InspectorHostService | undefined,
-	InspectorHostService | undefined
->("host-registry", { version: 1 });
-
-/** `Scope`-managed layer owning all live `InspectorBackend` instances. */
-export const InspectorHostLive: Layer.Layer<InspectorHost> = Layer.effect(
-	InspectorHost,
-	Effect.gen(function* () {
-		const backendsRef = makeState<ReadonlyMap<ThingId, InspectorBackend>>(new Map());
-
-		yield* Effect.addFinalizer(() =>
-			Effect.sync(() => {
-				const all = modifyState(
-					backendsRef,
-					(map): readonly [readonly InspectorBackend[], ReadonlyMap<ThingId, InspectorBackend>] => [
-						[...map.values()],
-						new Map(),
-					],
-				);
-				for (const backend of all) {
-					backend.dispose();
-				}
-			}),
-		);
-
-		return {
-			backendFor: (thing, initialConfig) => {
-				const existing = readRefState(backendsRef).get(thing);
-				if (existing !== undefined) return existing;
-				const created = createInspectorBackend({ initialConfig });
-				const kept = modifyState(
-					backendsRef,
-					(map): readonly [InspectorBackend, ReadonlyMap<ThingId, InspectorBackend>] => {
-						const winner = map.get(thing);
-						if (winner !== undefined) return [winner, map];
-						const next = new Map(map);
-						next.set(thing, created);
-						return [created, next];
-					},
-				);
-				if (kept !== created) {
-					created.dispose();
-				}
-				return kept;
-			},
-			retire: (thing) => {
-				const removed = modifyState(
-					backendsRef,
-					(map): readonly [InspectorBackend | undefined, ReadonlyMap<ThingId, InspectorBackend>] => {
-						const found = map.get(thing);
-						if (found === undefined) return [undefined, map];
-						const next = new Map(map);
-						next.delete(thing);
-						return [found, next];
-					},
-				);
-				removed?.dispose();
-			},
-		};
-	}),
-);
+function selectPath(value: unknown, path: InspectorPath | undefined): unknown {
+	if (path === undefined || path.length === 0) return value;
+	let cur: unknown = value;
+	for (const seg of path) {
+		if (typeof seg === "string" && FORBIDDEN_KEYS.has(seg)) {
+			throw invalid("params", `Forbidden path segment "${seg}"`);
+		}
+		if (cur === null || typeof cur !== "object") return undefined;
+		cur = (cur as Record<string | number, unknown>)[seg];
+	}
+	return cur;
+}
 
 export default defineFacet((host) => {
-	// TODO
+	const inspector = Inspector.make({ size: 1_000 });
+	const sessionMeta = new Map<string, SessionMeta>();
+	const pendingControls = new Map<string, Deferred.Deferred<InspectorControlResult>>();
+	const controlEmitters = new Set<(req: InspectorControlRequest) => void>();
+	const statePublishers = new Set<() => void>();
+
+	const broadcastState = () => {
+		for (const publish of statePublishers) publish();
+	};
+	const broadcastControl = (req: InspectorControlRequest) => {
+		for (const emit of controlEmitters) emit(req);
+	};
+
+	const ensureMeta = (id: string): SessionMeta => {
+		let m = sessionMeta.get(id);
+		if (m === undefined) {
+			m = { app: null, connected: false, pausedAtSeq: null, webMcpRegistered: false, lastIngestedSeq: 0 };
+			sessionMeta.set(id, m);
+		}
+		return m;
+	};
+
+	const buildSummaries = (): InspectorSessionSummary[] => {
+		const ids = new Set<string>(sessionMeta.keys());
+		for (const s of inspector.sessions()) ids.add(s.id);
+		const out: InspectorSessionSummary[] = [];
+		for (const id of ids) {
+			const s = inspector.sessions().find((x) => x.id === id);
+			const m = ensureMeta(id);
+			out.push({
+				id,
+				app: s?.app ?? m.app,
+				instanceCount: s?.instanceCount() ?? 0,
+				entryCount: s?.entries().length ?? 0,
+				lastIngestedSeq: m.lastIngestedSeq,
+				connected: m.connected,
+				pausedAtSeq: m.pausedAtSeq,
+				webMcpRegistered: m.webMcpRegistered,
+			});
+		}
+		return out;
+	};
+
+	const resolveSession = (sessionId?: string): Inspector.Session => {
+		const sessions = inspector.sessions();
+		if (sessionId !== undefined) {
+			const found = sessions.find((s) => s.id === sessionId);
+			if (found === undefined) throw invalid("params", `Effect UI session "${sessionId}" was not found.`);
+			return found;
+		}
+		const connected = sessions.findLast((s) => sessionMeta.get(s.id)?.connected === true);
+		const picked = connected ?? sessions.at(-1);
+		if (picked === undefined) throw invalid("params", "No active Effect UI session recorded yet.");
+		return picked;
+	};
+
+	thingServer(host, EffectUiInspector, {
+		values: [InspectorConfigValue],
+
+		making: async ({ thing }, ctx) => {
+			await InspectorConfigValue.start(thing, DEFAULT_INSPECTOR_CONFIG, ctx);
+		},
+
+		implement: ({ thing, self }) => {
+			const cfgAt = InspectorConfigValue.at(self, thing);
+			const sessionsState = self.writable<InspectorSessionSummary[]>(buildSummaries());
+			const pausedState = self.writable<number | null>(null);
+			const seqState = self.writable<number>(0);
+			const controlEvents = self.events<InspectorControlRequest>();
+
+			const publishLocal = () => {
+				const summaries = buildSummaries();
+				sessionsState.set(summaries);
+				const paused = summaries.findLast((s) => s.pausedAtSeq !== null)?.pausedAtSeq ?? null;
+				pausedState.set(paused);
+				const maxSeq = summaries.reduce((acc, s) => Math.max(acc, s.lastIngestedSeq), 0);
+				seqState.set(maxSeq);
+			};
+			const emitLocal = (req: InspectorControlRequest) => {
+				controlEvents.emit(req);
+			};
+
+			self.open(
+				async () => {
+					statePublishers.add(publishLocal);
+					controlEmitters.add(emitLocal);
+					publishLocal();
+					return true;
+				},
+				() => {
+					statePublishers.delete(publishLocal);
+					controlEmitters.delete(emitLocal);
+				},
+			);
+
+			const currentConfig = (): InspectorConfig => cfgAt.value.value ?? DEFAULT_INSPECTOR_CONFIG;
+
+			return {
+				config: () => cfgAt.value,
+				sessions: () => self.derive([sessionsState], ([v]) => v),
+				pausedAtSeq: () => self.derive([pausedState], ([v]) => v),
+				lastIngestedSeq: () => self.derive([seqState], ([v]) => v),
+				controlRequested: () => controlEvents,
+
+				configure: async (patch, ctx) => {
+					let next: InspectorConfig = currentConfig();
+					await cfgAt.update((cur) => {
+						next = {
+							recordingEnabled: patch.recordingEnabled ?? cur.recordingEnabled,
+							streamingEnabled: patch.streamingEnabled ?? cur.streamingEnabled,
+							dispatchAllowed: patch.dispatchAllowed ?? cur.dispatchAllowed,
+						};
+						return next;
+					}, ctx);
+					return next;
+				},
+
+				ingestWireBatch: async ({ session, app, batch }) => {
+					const cfg = currentConfig();
+					const m = ensureMeta(session);
+					if (app !== undefined) m.app = app;
+					m.connected = true;
+					if (!cfg.recordingEnabled) {
+						return { acceptedCount: 0, lastIngestedSeq: m.lastIngestedSeq };
+					}
+					const wireEntries: MessageLog.WireEntry[] = [];
+					for (const raw of batch) {
+						if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+						const rec = raw as Record<string, unknown>;
+						if (typeof rec._tag !== "string" || typeof rec.seq !== "number") continue;
+						const entry = ({ ...rec, session: typeof rec.session === "string" ? rec.session : session } as unknown) as MessageLog.WireEntry;
+						wireEntries.push(entry);
+						if (rec.seq > m.lastIngestedSeq) m.lastIngestedSeq = rec.seq;
+					}
+					if (wireEntries.length > 0) inspector.ingest(wireEntries);
+					broadcastState();
+					return { acceptedCount: wireEntries.length, lastIngestedSeq: m.lastIngestedSeq };
+				},
+
+				reportSessionMeta: async (input) => {
+					const m = ensureMeta(input.session);
+					if (input.app !== undefined) m.app = input.app;
+					m.connected = input.connected;
+					if (input.pausedAtSeq !== undefined) m.pausedAtSeq = input.pausedAtSeq;
+					if (input.webMcpRegistered !== undefined) m.webMcpRegistered = input.webMcpRegistered;
+					broadcastState();
+					return { ok: true };
+				},
+
+				clearSession: async ({ session }) => {
+					inspector.sessions().find((s) => s.id === session)?.clear();
+					broadcastState();
+					return { ok: true };
+				},
+
+				listSessions: async () => buildSummaries(),
+
+				listInstances: async ({ session }) => {
+					const s = resolveSession(session);
+					return s.instances() as unknown as JsonValue[];
+				},
+
+				listEntries: async ({ session, instance, filter, tag, after, limit }) => {
+					const s = resolveSession(session);
+					let rows = s.entries();
+					if (instance !== undefined) {
+						rows = rows.filter((e) => (e as { readonly instance?: number }).instance === instance);
+					}
+					if (filter === "messages") rows = rows.filter((e) => MESSAGE_TAGS.has(e._tag));
+					else if (filter === "commands") rows = rows.filter((e) => COMMAND_TAGS.has(e._tag));
+					if (tag !== undefined) {
+						rows = rows.filter((e) => {
+							const msg = (e as { readonly message?: { readonly _tag?: string } }).message;
+							return e._tag === tag || msg?._tag === tag;
+						});
+					}
+					if (after !== undefined) rows = rows.filter((e) => e.seq > after);
+					if (limit !== undefined && limit >= 0) rows = rows.slice(-limit);
+					return rows as unknown as JsonValue[];
+				},
+
+				countEntries: async ({ session, instance }) => {
+					const s = resolveSession(session);
+					const entries =
+						instance === undefined
+							? s.entries()
+							: s.entries().filter((e) => (e as { readonly instance?: number }).instance === instance);
+					return {
+						total: entries.length,
+						messages: entries.filter((e) => MESSAGE_TAGS.has(e._tag)).length,
+						commands: entries.filter((e) => COMMAND_TAGS.has(e._tag)).length,
+					};
+				},
+
+				getEntry: async ({ session, seq, path }) => {
+					const s = resolveSession(session);
+					const resolved = s.resolve(seq);
+					if (resolved._tag === "Outside") {
+						throw invalid("params", `Effect UI entry #${String(seq)} is outside the buffer.`);
+					}
+					return (selectPath(resolved, path) ?? null) as JsonValue;
+				},
+
+				getChain: async ({ session, seq }) => {
+					const s = resolveSession(session);
+					return {
+						seq,
+						back: s.back(seq),
+						forward: s.forward(seq),
+					} as unknown as JsonValue;
+				},
+
+				getState: async ({ session, instance, at, path }) => {
+					const s = resolveSession(session);
+					if (at !== undefined) {
+						const entry = s.resolve(at);
+						if (entry._tag === "Outside") {
+							throw invalid("params", `Effect UI entry #${String(at)} is outside the buffer.`);
+						}
+						const model = (entry as { readonly model?: unknown }).model;
+						return (selectPath(model, path) ?? null) as JsonValue;
+					}
+					const st = s.state(instance);
+					if (st === undefined) {
+						throw invalid("params", `Effect UI instance ${String(instance)} was not found.`);
+					}
+					return (selectPath(st.model, path) ?? null) as JsonValue;
+				},
+
+				diffState: async ({ session, seq, from }) => {
+					const s = resolveSession(session);
+					const target = s.resolve(seq);
+					if (target._tag === "Outside") {
+						throw invalid("params", `Effect UI entry #${String(seq)} is outside the buffer.`);
+					}
+					const afterModel = (target as { readonly model?: JsonValue }).model ?? null;
+					let beforeModel: JsonValue = null;
+					if (from !== undefined) {
+						const prev = s.resolve(from);
+						beforeModel = prev._tag === "Outside" ? null : ((prev as { readonly model?: JsonValue }).model ?? null);
+					} else {
+						const prev = s.previous(seq);
+						beforeModel = (prev?.model as JsonValue | undefined) ?? null;
+					}
+					return Inspector.diff(beforeModel, afterModel) as unknown as JsonValue[];
+				},
+
+				findInstances: async ({ session, selector }) => {
+					const s = resolveSession(session);
+					return s.find(selector) as unknown as JsonValue;
+				},
+
+				requestControl: async (input, ctx) => {
+					const cfg = currentConfig();
+					if (input.kind === "dispatch" && !cfg.dispatchAllowed) {
+						throw forbidden("Dispatch is disabled. Enable it in Effect UI Inspector settings first.");
+					}
+					const sessionId =
+						input.session ??
+						[...sessionMeta.entries()].findLast(([, m]) => m.connected)?.[0];
+					if (sessionId === undefined || sessionMeta.get(sessionId)?.connected !== true) {
+						throw invalid("params", "No active Effect UI DevTools sink is attached for this session.");
+					}
+
+					const id = uuidv7();
+					const req: InspectorControlRequest = {
+						id,
+						session: sessionId,
+						kind: input.kind,
+						...(input.seq !== undefined ? { seq: input.seq } : {}),
+						...(input.instance !== undefined ? { instance: input.instance } : {}),
+						...(input.messages !== undefined ? { messages: input.messages } : {}),
+						createdAt: Date.now(),
+					};
+
+					const reply = await runChordEffect(
+						ctx,
+						Effect.gen(function* () {
+							const deferred = yield* Deferred.make<InspectorControlResult>();
+							pendingControls.set(id, deferred);
+							yield* Effect.addFinalizer(() => Effect.sync(() => pendingControls.delete(id)));
+							broadcastControl(req);
+							return yield* Deferred.await(deferred).pipe(
+								Effect.timeoutOrElse({
+									duration: Duration.millis(CONTROL_TIMEOUT_MS),
+									orElse: () =>
+										Effect.succeed<InspectorControlResult>({
+											id,
+											ok: false,
+											error: `Control request "${input.kind}" timed out after ${String(CONTROL_TIMEOUT_MS)}ms.`,
+										}),
+								}),
+							);
+						}).pipe(Effect.scoped),
+					);
+
+					if (reply.ok) {
+						const m = ensureMeta(sessionId);
+						if (input.kind === "show-entry" && input.seq !== undefined) m.pausedAtSeq = input.seq;
+						if (input.kind === "resume") m.pausedAtSeq = null;
+						broadcastState();
+					}
+					return reply as unknown as JsonValue;
+				},
+
+				replyControlResult: async (result) => {
+					const deferred = pendingControls.get(result.id);
+					if (deferred !== undefined) {
+						pendingControls.delete(result.id);
+						Effect.runSync(Deferred.succeed(deferred, result));
+					}
+					return { ok: true };
+				},
+			};
+		},
+	});
 });

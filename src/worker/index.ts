@@ -1,220 +1,167 @@
-// Worker-side Code Mode agent tool generator for `DomainThing`.
-// Auto-derives strictly `kebab-case` Pi Roam `defineTool` entries from every
-// `@alchemy.run/domain` View (`get-<view>`) and Command (`<kebab-command>`),
-// resolving optional `thing` ids automatically via `inEffectAt`.
+// Minimal, domain-independent Effect <-> Pi Roam worker tool & harness bridge.
 
 import {
 	type AnyKind,
-	arr,
-	BACKGROUND_CONTEXT,
-	type Context as ChordContext,
+	type Context,
+	type Contract,
 	type Ctx,
 	type FacetSelf,
 	type IdOf,
-	int,
-	invalid,
 	type JsonValue,
-	lit,
-	obj,
-	opt,
+	type ParamsOf,
 	type PiRoamPrincipal,
-	type Schema as PiSchema,
-	type RequestType,
-	str,
-	TextReplacement,
-	type ThingId,
-	type TickName,
-	unsafe,
-	type WithTicks,
-	withAbortSignal,
+	type Reference,
+	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { chord, raiseAsAgents, withRequestInvocation } from "@earendil-works/pi-roam/v1/worker";
+import { chord, hold, type ToolExecutionApi } from "@earendil-works/pi-roam/v1/worker";
 import {
 	answered,
+	type CodeModeTool,
 	defineTool,
-	type KindTool,
+	getThing,
+	type HarnessPart,
+	type HeldThing,
+	inEffectAt,
 	type SessionObjects,
-	thingTools,
+	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import * as Context from "effect/Context";
+import * as ContextTag from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import type * as ManagedRuntime from "effect/ManagedRuntime";
-import { CurrentChordCtx, runEffectWithAbortSignal } from "../chord/follow-attach.ts";
-import type { CompiledDomainTextSpec } from "../domain/texts.ts";
-import { type AnyDomainThing, type DomainViewSpec, toKebabCase } from "../domain/types.ts";
-import { type ChordCommandError, classifyChordError } from "../errors.ts";
+import type * as Schema from "effect/Schema";
+import { CurrentChordCtx, runChordEffect } from "../chord/bridge.ts";
+import { formatChordError } from "../chord/errors.ts";
 import { toPiSchema } from "../schema.ts";
 
-export {
-	atomToFollowAttach,
-	ChordSelf,
-	ChordSelfLayer,
-	CurrentChordCtx,
-	CurrentChordCtxLayer,
-	makeAtomFollowAttach,
-	resolveAmbientChordCtx,
-	runChordTx,
-	runEffectWithAbortSignal,
-	streamToFollowAttach,
-} from "../chord/follow-attach.ts";
-export {
-	type ChordJobContextService,
-	CurrentChordJob,
-	type EffectJobHandle,
-	type ImplementChordJobOptions,
-	implementChordJob,
-	makeChordJob,
-} from "../server/jobs.ts";
+const KEBAB_CASE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
-import {
-	CurrentHarnessCtx,
-	type EffectHarnessPart,
-	type HeldDomainThing,
-	registerDomainThingHarness,
-	registerEffectThingHarness,
-	resolveWorkerThing,
-} from "./harness.ts";
-
-export {
-	CurrentHarnessCtx,
-	type EffectHarnessPart,
-	type HeldDomainThing,
-	registerDomainThingHarness,
-	registerEffectThingHarness,
-	resolveWorkerThing,
-};
-
-export interface PiWorkerToolService {
-	readonly session: SessionObjects | undefined;
-	readonly api: Parameters<typeof withRequestInvocation>[0];
-	readonly chord: <A>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>) => Effect.Effect<A, ChordCommandError>;
-	readonly raiseRequest: <I>(
-		type: Pick<RequestType<I>, "name" | "input">,
-		args: Parameters<typeof raiseAsAgents<I>>[1] & { readonly input: NoInfer<I> & JsonValue },
-	) => Effect.Effect<Awaited<ReturnType<typeof raiseAsAgents<I>>>, ChordCommandError>;
+/** Ambient worker tool execution services backed by Pi Roam's `chord()` and `hold()`. */
+export interface PiWorkerService {
+	readonly ctx: Context;
+	readonly api: ToolExecutionApi<JsonValue, JsonValue>;
+	readonly chord: <A>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>) => Effect.Effect<A, Error>;
+	readonly hold: <C extends Contract>(Type: C, params: ParamsOf<C>) => Reference<C>;
 }
 
-/** Ambient Effect service available inside worker tools created via `defineEffectTool`. */
-export class PiWorkerTool extends Context.Service<PiWorkerTool, PiWorkerToolService>()(
-	"igouss.effect-ui/PiWorkerTool",
-) {
-	static chord<A>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>): Effect.Effect<A, ChordCommandError, PiWorkerTool> {
-		// TODO
+export class PiWorker extends ContextTag.Service<PiWorker, PiWorkerService>()("igouss.effect-ui/PiWorker") {}
+
+/**
+ * Defines a Pi Roam Code Mode tool using `effect/Schema` + `Effect`.
+ * Validates `kebab-case` verb naming, compiles schemas via `toPiSchema`,
+ * bridges `context.abortSignal` -> `Fiber.interrupt`, and provides `PiWorker`.
+ */
+export function defineEffectTool<
+	In extends Schema.Top,
+	Out extends Schema.Top,
+	E = unknown,
+	R = never,
+>(
+	spec: {
+		readonly name: string;
+		readonly description: string;
+		readonly input: In;
+		readonly output: Out;
+		readonly scope?: "main" | undefined;
+		readonly run: (
+			input: In["Type"],
+		) => Effect.Effect<Out["Type"], E, R | PiWorker | CurrentChordCtx>;
+	},
+	runtime?: ManagedRuntime.ManagedRuntime<R, never>,
+): CodeModeTool {
+	if (!KEBAB_CASE.test(spec.name)) {
+		throw new Error(`defineEffectTool: tool name "${spec.name}" must be kebab-case`);
 	}
+	const parameters = toPiSchema(spec.input) as object;
+	const structuredOutputSchema = toPiSchema(spec.output) as object;
 
-	static raiseRequest<I>(
-		type: Pick<RequestType<I>, "name" | "input">,
-		args: Parameters<typeof raiseAsAgents<I>>[1] & { readonly input: NoInfer<I> & JsonValue },
-	): Effect.Effect<Awaited<ReturnType<typeof raiseAsAgents<I>>>, ChordCommandError, PiWorkerTool> {
-		// TODO
-	}
+	return defineTool({
+		name: spec.name,
+		description: spec.description,
+		parameters,
+		structuredOutputSchema,
+		...(spec.scope !== undefined ? { scope: spec.scope } : {}),
+		execute: async (rawArgs, api, context) => {
+			const workerService: PiWorkerService = {
+				ctx: context,
+				api,
+				chord: (fn) =>
+					Effect.tryPromise({
+						try: () => chord(fn, context),
+						catch: (err) => (err instanceof Error ? err : new Error(formatChordError(err))),
+					}),
+				hold: (Type, params) => hold(Type, params, context),
+			};
 
-	static resolveThing<K extends AnyKind, const TTick extends TickName<K["contract"]>>(
-		Kind: K,
-		thing: IdOf<K> | undefined,
-		tick: TTick,
-	): Effect.Effect<WithTicks<K["contract"], [TTick]>, ChordCommandError, PiWorkerTool> {
-		// TODO
-	}
+			const program = spec.run(rawArgs as In["Type"]).pipe(
+				Effect.provideService(PiWorker, workerService),
+			);
 
-	static withThing<K extends AnyKind, const TTick extends TickName<K["contract"]>, A>(
-		Kind: K,
-		thing: IdOf<K> | undefined,
-		tick: TTick,
-		run: (ref: WithTicks<K["contract"], [TTick]>, ctx: Ctx<PiRoamPrincipal>) => Promise<A>,
-	): Effect.Effect<A, ChordCommandError, PiWorkerTool> {
-		// TODO
-	}
-}
-
-/** Builds a `PiWorkerToolService` bound to a worker tool call's `api`, invocation context, and optional `session`. */
-export function makePiWorkerToolService(
-	api: Parameters<typeof withRequestInvocation>[0],
-	context?: ChordContext | { readonly abortSignal?: AbortSignal | undefined },
-	session?: SessionObjects,
-): PiWorkerToolService {
-	// TODO
-}
-
-/** Provides `PiWorkerTool` for a worker tool invocation. */
-export const PiWorkerToolLayer = (
-	api: Parameters<typeof withRequestInvocation>[0],
-	context?: ChordContext | { readonly abortSignal?: AbortSignal | undefined },
-	session?: SessionObjects,
-): Layer.Layer<PiWorkerTool> => {
-	// TODO
-};
-
-/** Raises a registered, worker-enabled Pi Roam Request via the ambient `PiWorkerTool` service. */
-export function raiseAgentRequestEffect<I>(
-	type: Pick<RequestType<I>, "name" | "input">,
-	args: Parameters<typeof raiseAsAgents<I>>[1] & { readonly input: NoInfer<I> & JsonValue },
-): Effect.Effect<Awaited<ReturnType<typeof raiseAsAgents<I>>>, ChordCommandError, PiWorkerTool> {
-	// TODO
+			try {
+				const value = await runChordEffect<Out["Type"], E, R | CurrentChordCtx>(
+					context,
+					program as Effect.Effect<Out["Type"], E, R | CurrentChordCtx>,
+					runtime as ManagedRuntime.ManagedRuntime<Exclude<R | CurrentChordCtx, CurrentChordCtx>, never> | undefined,
+				);
+				return answered(value as JsonValue);
+			} catch (err) {
+				return {
+					isError: true as const,
+					output: [{ type: "text" as const, text: formatChordError(err) }],
+				};
+			}
+		},
+	});
 }
 
 /**
- * Defines a Pi Roam worker tool whose `execute` runs an Effect with ambient
- * `PiWorkerTool` (and optional `runtime`), wiring `abortSignal` -> `Fiber.interrupt`.
+ * Resolves a Thing of `kind` (explicit `thingId` via `getThing`, or the thing
+ * in effect at `workspace` / the session via `inEffectAt`) and executes
+ * `fn(ref, ctx)` inside a single Chord call scope (`chord(...)`).
  */
-export function defineEffectTool<Args, Env = never, E = unknown>(config: {
-	readonly name: string;
-	readonly description: string;
-	readonly parameters: PiSchema<Args>;
-	readonly structuredOutputSchema: PiSchema<JsonValue>;
-	readonly replay: "safe" | "unsafe";
-	readonly runtime?: ManagedRuntime.ManagedRuntime<Env, never> | undefined;
-	readonly session?: SessionObjects | undefined;
-	readonly execute: (args: Args) => Effect.Effect<JsonValue, E, Env | PiWorkerTool | CurrentChordCtx>;
-}): KindTool {
-	// TODO
-}
-
-/** Returns the exact `kebab-case` tool verbs auto-derived for a `DomainThing`. */
-export function domainThingToolVerbs(domainThing: AnyDomainThing): ReadonlyArray<string> {
-	// TODO
+export function withWorkerThing<K extends AnyKind, A>(
+	kind: K,
+	objects: SessionObjects,
+	target: { readonly thing?: IdOf<K> | undefined; readonly workspace?: WorkspaceId | undefined },
+	fn: (ref: Reference<K["contract"]>, ctx: Ctx<PiRoamPrincipal>) => Promise<A>,
+): Effect.Effect<A, Error, PiWorker> {
+	return Effect.gen(function* () {
+		const worker = yield* PiWorker;
+		return yield* worker.chord(async (ctx) => {
+			const ref =
+				target.thing !== undefined
+					? await getThing(kind, target.thing, ctx)
+					: await inEffectAt(objects.here, target.workspace, kind, ctx);
+			if (ref === undefined) {
+				throw new Error(`No "${kind.name}" thing is in effect here`);
+			}
+			return fn(ref, ctx);
+		});
+	});
 }
 
 /**
- * Effect helper resolving a worker Thing reference via the ambient `PiWorkerTool`
- * service (`session.here` + `tool.chord`).
+ * Registers a Pi Roam `thingHarness` part whose `ready` / `effect` callbacks
+ * run Effect programs bound to the harness context's `abortSignal`.
  */
-export function resolveWorkerThingEffect<K extends AnyKind, const TTick extends TickName<K["contract"]>>(
-	Kind: K,
-	thing: IdOf<K> | undefined,
-	tick: TTick,
-): Effect.Effect<WithTicks<K["contract"], [TTick]>, ChordCommandError, PiWorkerTool> {
-	// TODO
-}
-
-/**
- * Resolves a worker Thing reference and invokes `run(ref, ctx)` inside a single
- * `PiWorkerTool.chord` scope so the acquired `Reference` is never used after release.
- */
-export function withWorkerThingEffect<K extends AnyKind, const TTick extends TickName<K["contract"]>, A>(
-	Kind: K,
-	thing: IdOf<K> | undefined,
-	tick: TTick,
-	run: (ref: WithTicks<K["contract"], [TTick]>, ctx: Ctx<PiRoamPrincipal>) => Promise<A>,
-): Effect.Effect<A, ChordCommandError, PiWorkerTool> {
-	// TODO
-}
-
-export interface DomainThingToolsOptions {
-	readonly description?: string | undefined;
-	readonly instructions?: string | undefined;
-	readonly extraTools?: ((session: SessionObjects) => ReadonlyArray<KindTool>) | undefined;
-}
-
-/**
- * Registers auto-derived `kebab-case` Pi Roam Code Mode tools for every View
- * and Command of `domainThing`.
- */
-export function domainThingTools(
+export function registerEffectHarness(
 	self: FacetSelf,
-	domainThing: AnyDomainThing,
-	options?: DomainThingToolsOptions,
+	kind: AnyKind,
+	build: (things: readonly HeldThing[], objects: SessionObjects) => {
+		readonly part: Omit<HarnessPart, "ready" | "effect">;
+		readonly ready?: ((ctx: Context) => Effect.Effect<void, unknown, CurrentChordCtx>) | undefined;
+		readonly effect?: ((ctx: Context) => Effect.Effect<void, unknown, CurrentChordCtx>) | undefined;
+	},
 ): void {
-	// TODO
+	thingHarness(self, kind, (things, objects) => {
+		const built = build(things, objects);
+		return {
+			...built.part,
+			...(built.ready !== undefined
+				? { ready: (ctx: Context) => runChordEffect(ctx, built.ready!(ctx)) }
+				: {}),
+			...(built.effect !== undefined
+				? { effect: (ctx: Context) => runChordEffect(ctx, built.effect!(ctx)) }
+				: {}),
+		} as HarnessPart;
+	});
 }
