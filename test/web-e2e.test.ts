@@ -348,19 +348,39 @@ describe("Real 3-Tier E2E — React 19 StrictMode + SQLite + Portals + DevTools"
 			const dtPart = { tools: toolsReg.value.get(EffectUiInspector.name)!.value.tools({ here: hereRef } as any) };
 			const toolCtx = withChordHost(workerHost, BACKGROUND_CONTEXT);
 
-			let sessions: Array<{ id: string; entryCount: number; connected: boolean }> = [];
+			let sessions: Array<{ id: string; app: string | null; entryCount: number; connected: boolean }> = [];
 			for (let i = 0; i < 40; i += 1) {
 				sessions = JSON.parse(await runTool(dtPart, "list-sessions", {}, toolCtx));
-				if (sessions.some((s) => s.connected && s.entryCount > 0)) break;
+				const connectedApps = new Set(sessions.filter((s) => s.connected && s.entryCount > 0).map((s) => s.app));
+				if (
+					connectedApps.has("SmokeDocScreen") &&
+					connectedApps.has("SmokeDocSettings") &&
+					connectedApps.has("SmokeDocStatus")
+				) {
+					break;
+				}
 				await act(async () => {
 					await new Promise<void>((r) => setTimeout(r, 25));
 				});
 			}
-			const active = sessions.find((s) => s.connected && s.entryCount > 0);
-			assert.ok(active !== undefined, `Expected live DevTools session with entries, got ${JSON.stringify(sessions)}`);
+
+			// Every sibling island gets its own isolated DevTools session (zero seq/instance collisions)!
+			assert.equal(
+				sessions.some((s) => (s.app ?? "").includes("Inspector")),
+				false,
+				"inspect: false DevTools views must NEVER create DevTools sessions!",
+			);
+			const screenSession = sessions.find((s) => s.connected && s.app === "SmokeDocScreen" && s.entryCount > 0);
+			const settingsSession = sessions.find((s) => s.connected && s.app === "SmokeDocSettings" && s.entryCount > 0);
+			const statusSession = sessions.find((s) => s.connected && s.app === "SmokeDocStatus" && s.entryCount > 0);
+			assert.ok(screenSession !== undefined, `Expected SmokeDocScreen session, got ${JSON.stringify(sessions)}`);
+			assert.ok(settingsSession !== undefined, `Expected SmokeDocSettings session, got ${JSON.stringify(sessions)}`);
+			assert.ok(statusSession !== undefined, `Expected SmokeDocStatus session, got ${JSON.stringify(sessions)}`);
+			assert.notEqual(screenSession.id, settingsSession.id);
+			assert.notEqual(screenSession.id, statusSession.id);
 
 			const instances = JSON.parse(
-				await runTool(dtPart, "list-instances", { session: active.id }, toolCtx),
+				await runTool(dtPart, "list-instances", { session: screenSession.id }, toolCtx),
 			) as Array<{ instance: number; component: string }>;
 			assert.ok(instances.some((inst) => inst.component === "SmokeDocScreen"));
 			assert.equal(
@@ -371,15 +391,17 @@ describe("Real 3-Tier E2E — React 19 StrictMode + SQLite + Portals + DevTools"
 
 			// 6. Event-driven time-travel `show-entry` & `resume` over Chord `events.controlRequested`
 			const entries = JSON.parse(
-				await runTool(dtPart, "list-entries", { session: active.id, filter: "messages" }, toolCtx),
+				await runTool(dtPart, "list-entries", { session: screenSession.id, filter: "messages" }, toolCtx),
 			) as Array<{ seq: number }>;
 			assert.ok(entries.length > 0);
 			const targetSeq = entries[0]!.seq;
 
-			const pauseRes = JSON.parse(await runTool(dtPart, "show-entry", { session: active.id, seq: targetSeq }, toolCtx));
+			const pauseRes = JSON.parse(
+				await runTool(dtPart, "show-entry", { session: screenSession.id, seq: targetSeq }, toolCtx),
+			);
 			assert.equal(pauseRes.ok, true, `show-entry failed: ${JSON.stringify(pauseRes)}`);
 
-			const resumeRes = JSON.parse(await runTool(dtPart, "resume", { session: active.id }, toolCtx));
+			const resumeRes = JSON.parse(await runTool(dtPart, "resume", { session: screenSession.id }, toolCtx));
 			assert.equal(resumeRes.ok, true, `resume failed: ${JSON.stringify(resumeRes)}`);
 
 			// 7. Remote `dispatch` from worker tool -> updates live SmokeDocScreen filter!
@@ -389,7 +411,7 @@ describe("Real 3-Tier E2E — React 19 StrictMode + SQLite + Portals + DevTools"
 					dtPart,
 					"dispatch",
 					{
-						session: active.id,
+						session: screenSession.id,
 						instance: screenInst.instance,
 						messages: [{ _tag: "FilterChanged", query: "nomatch-xyz" }],
 					},

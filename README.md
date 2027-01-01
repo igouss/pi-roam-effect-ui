@@ -31,13 +31,15 @@ Both Pi Roam (Chord) and Effect 4.2 already have clean, composable architectures
 - `plugins/effect-ui-devtools/` (`igouss.effect-ui-devtools`, default: `off`) — thin, CSP-safe Chord transport over `@effect/ui-devtools/Inspector` + `MessageLog.makeEncoded` + `BrowserHost.Controllables`, pushing `show-entry`/`resume`/`dispatch` over Chord `events.controlRequested`, exposing 12 `kebab-case` agent tools + optional WebMCP registration, and isolating its own UI via `inspect: false`.
 - `examples/smoke-consumer/` — pure-`.ts` 5-file reference plugin (`domain.ts`, `contract.ts`, `server.ts`, `worker.ts`, `web.ts`).
 
-## Local Validation
+## Local Validation & Consumer Development
 
 ```sh
 npm run typecheck
 npm test
 npm run check:plugin
 ```
+
+When developing a separate consumer plugin against a local checkout (`"igouss-effect-ui": "file:../pi-roam-effect-ui"`), install with `npm install --ignore-scripts --install-links` so npm copies the package cleanly without symlinking `../pi-roam-effect-ui/node_modules/@earendil-works/chord` (avoiding dual-Chord `instanceof Method` mismatches during `node --test`).
 
 ## Documentation
 

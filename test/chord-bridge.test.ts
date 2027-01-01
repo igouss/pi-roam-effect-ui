@@ -261,15 +261,18 @@ describe("Thin Chord <-> Effect bridge (`src/chord/`)", () => {
 			params: { id: str() },
 			admission: obj({}),
 			state: { val: str() },
+			events: { ping: str() },
 		});
 		const rep = await server.load(
 			[
 				{
 					name: "igouss.chord-bridge-test",
 					facet: defineFacet((host) => {
-						host.serve(SecretContract, () => ({ val: undefined as never }), {
-							admit: () => constant(deny("no access")),
-						});
+						host.serve(
+							SecretContract,
+							() => ({ val: undefined as never, ping: undefined as never }),
+							{ admit: () => constant(deny("no access")) },
+						);
 					}),
 				},
 			],
@@ -291,5 +294,18 @@ describe("Thin Chord <-> Effect bridge (`src/chord/`)", () => {
 		const err = exit.cause.reasons[0];
 		assert.ok(err !== undefined && err._tag === "Fail");
 		assert.ok(err.error instanceof ChordUnavailableError);
+
+		// `subscribeEvent` also fails cleanly with `ChordUnavailableError` when denied.
+		const evExit = await Effect.runPromiseExit(
+			subscribeEvent(SecretContract, { id: "s1" }, "ping").pipe(
+				Stream.take(1),
+				Stream.runCollect,
+				Effect.provide(Layer.succeed(PiHost, client)),
+			),
+		);
+		assert.equal(evExit._tag, "Failure");
+		const evErr = evExit.cause.reasons[0];
+		assert.ok(evErr !== undefined && evErr._tag === "Fail");
+		assert.ok(evErr.error instanceof ChordUnavailableError);
 	});
 });

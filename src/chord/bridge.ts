@@ -533,7 +533,12 @@ export function callHold<C extends Contract, M extends MethodNameOf<C>, Res = un
 	);
 }
 
-/** Subscribes to a Chord `EventMember` as an Effect `Stream`. */
+/**
+ * Subscribes to a Chord `EventMember` as a resilient Effect `Stream`.
+ * Watches `ref.state` + `sub.closed`: re-subscribes automatically across transient
+ * link drops/reconnects, fails with `ChordUnavailableError` on denial/revocation/end,
+ * and fails with `ChordFailedError` on broken links.
+ */
 export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 	contract: C,
 	params: ParamsOf<C>,
@@ -549,35 +554,145 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 				}),
 				(r) => Effect.sync(() => r.release()),
 			);
-			yield* waitLive(ref);
-
-			const member = (ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>)[
-				eventName
-			];
-			if (member === undefined) {
-				return yield* new ChordUnavailableError({
-					message: `Event "${eventName}" is not granted`,
-				});
-			}
 
 			const ac = new AbortController();
-			const sub = yield* Effect.tryPromise({
-				try: () =>
-					member.on(
-						async (envelope) => {
-							Queue.offerUnsafe(queue, envelope.value);
-						},
-						withAbortSignal(ac.signal, BACKGROUND_CONTEXT),
-					),
-				catch: toChordError,
-			});
+			let stateHandle: { stop(): Promise<unknown> } | undefined;
+			let activeSub: { stop(): void | Promise<unknown>; readonly closed?: Promise<unknown> } | undefined;
+			let activeSubAc: AbortController | undefined;
+			let attachGen = 0;
+
+			const stopSub = () => {
+				attachGen += 1;
+				activeSubAc?.abort();
+				activeSubAc = undefined;
+				const prev = activeSub;
+				activeSub = undefined;
+				void prev?.stop();
+			};
 
 			yield* Effect.addFinalizer(() =>
 				Effect.sync(() => {
 					ac.abort();
-					void sub.stop();
+					stopSub();
+					void stateHandle?.stop();
 				}),
 			);
+
+			const attach = () => {
+				stopSub();
+				const gen = attachGen;
+				const member = (
+					ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>
+				)[eventName];
+				if (member === undefined) {
+					Queue.failCauseUnsafe(
+						queue,
+						Cause.fail(
+							new ChordUnavailableError({
+								message: `Event "${eventName}" is not granted`,
+							}),
+						),
+					);
+					return;
+				}
+				const subAc = new AbortController();
+				activeSubAc = subAc;
+				const subCtx = withAbortSignal(subAc.signal, BACKGROUND_CONTEXT);
+				void member
+					.on(async (envelope) => {
+						if (!ac.signal.aborted && !subAc.signal.aborted) {
+							Queue.offerUnsafe(queue, envelope.value);
+						}
+					}, subCtx)
+					.then((sub) => {
+						if (ac.signal.aborted || subAc.signal.aborted || gen !== attachGen) {
+							void sub.stop();
+							return;
+						}
+						activeSub = sub;
+						const closed = (sub as { readonly closed?: Promise<{ readonly kind: string; readonly error?: unknown }> })
+							.closed;
+						if (closed !== undefined) {
+							void closed.then((end) => {
+								if (ac.signal.aborted || subAc.signal.aborted || gen !== attachGen) return;
+								activeSub = undefined;
+								if (end.kind === "failed") {
+									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+								} else if (ref.state.value.kind === "live") {
+									// Member subscription ended while ref stayed live (e.g. tick revoked)
+									const stillGranted =
+										(ref as unknown as Readonly<Record<string, unknown>>)[eventName] !== undefined;
+									if (!stillGranted) {
+										Queue.failCauseUnsafe(
+											queue,
+											Cause.fail(
+												new ChordUnavailableError({
+													message: `Event "${eventName}" is no longer granted`,
+												}),
+											),
+										);
+									}
+								}
+							});
+						}
+					})
+					.catch((err) => {
+						if (!ac.signal.aborted && !subAc.signal.aborted && gen === attachGen) {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+						}
+					});
+			};
+
+			const handleState = (state: RefState) => {
+				if (ac.signal.aborted) return;
+				switch (state.kind) {
+					case "live":
+						attach();
+						break;
+					case "loading":
+						stopSub();
+						break;
+					case "failed":
+						stopSub();
+						if (state.cause.kind === "denied") {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.cause.error)));
+						} else if (state.cause.kind === "broken") {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(state.cause.error)));
+						}
+						// transient / waiting: stay paused until next "live" transition
+						break;
+					case "ended":
+						stopSub();
+						Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.error)));
+						break;
+				}
+			};
+
+			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+			void ref.state
+				.watch(ctx)
+				.then((h) => {
+					if (ac.signal.aborted) {
+						void h.stop();
+						return;
+					}
+					stateHandle = h;
+					handleState(h.value);
+					h.start(async (call) => {
+						if (ac.signal.aborted) return;
+						if (call.kind === "value") {
+							handleState(call.value);
+						} else {
+							stopSub();
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
+						}
+					});
+				})
+				.catch((err) => {
+					if (!ac.signal.aborted) {
+						Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+					}
+				});
 		}),
 	);
 }

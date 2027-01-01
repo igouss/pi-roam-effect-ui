@@ -17,12 +17,16 @@ import {
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Component from "effect/ui/Component";
 import * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
+import * as Query from "effect/ui/Query";
 import type * as Renderer from "effect/ui/Renderer";
+import { PiHost } from "../chord/index.ts";
 import {
 	createElement,
 	type FunctionComponent,
@@ -153,8 +157,24 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 			() => latestRouteRef.current,
 		);
 
+		// Construct the host-tier Layer inside THIS bundle's `effect` using the raw
+		// shared service instances from `HostTier` (avoids cross-bundle Layer AST coupling
+		// if plugins ever ship different `effect` minor versions).
+		const tierLayer =
+			tier.queryCache !== undefined && tier.reactivity !== undefined
+				? Layer.mergeAll(
+						Layer.succeed(PiHost, tier.host),
+						Layer.succeed(AtomRegistry.AtomRegistry, tier.atomRegistry),
+						Layer.succeed(Reactivity.Reactivity, tier.reactivity),
+						Layer.succeed(Query.Cache, tier.queryCache),
+						...(tier.connectivity !== undefined
+							? [Layer.succeed(Query.Connectivity, tier.connectivity)]
+							: []),
+					)
+				: tier.layer;
+
 		const baseLayer = Layer.mergeAll(
-			tier.layer,
+			tierLayer,
 			Layer.succeed(PiPage, piPage),
 			Layer.succeed(PortalRegistry, portalRegistry),
 		);
@@ -165,6 +185,14 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 
 		const providedComponent = Component.provide(islandProps.component as never, [fullLayer as never]);
 		const inspect = islandProps.inspect !== false;
+		const componentName =
+			(islandProps.component as { readonly definition?: { readonly name?: string } }).definition?.name ??
+			islandProps.component.name ??
+			"EffectIsland";
+		const islandDebug =
+			inspect && typeof tier.debugSlot.attachIsland === "function"
+				? tier.debugSlot.attachIsland(reactId, componentName)
+				: undefined;
 
 		let mountEffect: Effect.Effect<Renderer.Root<unknown, unknown, unknown>, unknown, unknown> =
 			BrowserHost.mountEffect(
@@ -179,11 +207,11 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 			).pipe(
 				Effect.provideService(
 					MessageLog.MessageLog,
-					inspect ? tier.debugSlot.messageLog : MessageLog.noop,
+					inspect ? (islandDebug?.messageLog ?? tier.debugSlot.messageLog) : MessageLog.noop,
 				),
 				Effect.provideService(
 					BrowserHost.Controllables,
-					inspect ? tier.debugSlot.controllables : NOOP_CONTROLLABLES,
+					inspect ? (islandDebug?.controllables ?? tier.debugSlot.controllables) : NOOP_CONTROLLABLES,
 				),
 			) as unknown as Effect.Effect<Renderer.Root<unknown, unknown, unknown>, unknown, unknown>;
 
@@ -216,6 +244,7 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 		return () => {
 			cancelled = true;
 			if (rootRef.current === root) rootRef.current = undefined;
+			islandDebug?.dispose();
 			void Effect.runPromise(Scope.close(islandScope, Exit.void));
 		};
 	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);

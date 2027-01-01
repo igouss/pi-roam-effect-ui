@@ -109,12 +109,29 @@ export default defineFacet((host) => {
 		const sessions = inspector.sessions();
 		if (sessionId !== undefined) {
 			const found = sessions.find((s) => s.id === sessionId);
-			if (found === undefined) throw invalid("params", `Effect UI session "${sessionId}" was not found.`);
+			if (found === undefined) {
+				if (sessionMeta.has(sessionId)) {
+					throw invalid(
+						"params",
+						`Effect UI session "${sessionId}" is connected, but no timeline entries have been streamed yet (enable "Stream timeline to server" in Effect UI Inspector).`,
+					);
+				}
+				throw invalid("params", `Effect UI session "${sessionId}" was not found.`);
+			}
 			return found;
 		}
 		const connected = sessions.findLast((s) => sessionMeta.get(s.id)?.connected === true);
 		const picked = connected ?? sessions.at(-1);
-		if (picked === undefined) throw invalid("params", "No active Effect UI session recorded yet.");
+		if (picked === undefined) {
+			const connectedMeta = [...sessionMeta.entries()].findLast(([, m]) => m.connected);
+			if (connectedMeta !== undefined) {
+				throw invalid(
+					"params",
+					`Effect UI session "${connectedMeta[0]}" is connected, but no timeline entries have been streamed yet (enable "Stream timeline to server" in Effect UI Inspector).`,
+				);
+			}
+			throw invalid("params", "No active Effect UI session recorded yet.");
+		}
 		return picked;
 	};
 
@@ -213,6 +230,11 @@ export default defineFacet((host) => {
 
 				clearSession: async ({ session }) => {
 					inspector.sessions().find((s) => s.id === session)?.clear();
+					const m = sessionMeta.get(session);
+					if (m !== undefined) {
+						m.lastIngestedSeq = 0;
+						m.pausedAtSeq = null;
+					}
 					broadcastState();
 					return { ok: true };
 				},

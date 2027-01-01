@@ -41,6 +41,7 @@ import {
 } from "../src/domain/index.ts";
 import { serveDomainThing } from "../src/domain/server.ts";
 import { domainThingTools, domainThingToolVerbs } from "../src/domain/worker.ts";
+import { toPiSchema } from "../src/schema.ts";
 import { makeDomainTestHarness } from "../src/testing/index.ts";
 
 // Custom async-Effect + push-event aggregate to exercise OCC retries, CurrentThingCall, and events.
@@ -96,6 +97,11 @@ const LabThing = defineDomainThing(labPlugin, {
 	idField: "labId",
 	views: { summary: LabView },
 	input: Schema.Struct({}),
+	summary: {
+		version: 1,
+		schema: toPiSchema(Schema.Struct({ noteCount: Schema.Int })),
+		fields: [],
+	},
 	events: { NoteAdded },
 	ticks: {
 		read: { label: labMsg("read"), atLeast: viewer },
@@ -143,9 +149,13 @@ describe("Real SQLite kindServer + Worker Tools + DevTools Integration", () => {
 	it("runs SmokeDoc & LabThing end-to-end with OCC, push events, live revocation, reload, and worker tools", async (t) => {
 		const labServer = defineFacet((host, self) => {
 			serveDomainThing(host, self, LabThing, {
-				rowFacts: ({ views }) => ({
-					attention: ((views.summary as { notes: string[] })?.notes.length ?? 0) > 0 ? "working" : "none",
-				}),
+				rowFacts: ({ views }) => {
+					const noteCount = (views.summary as { notes: string[] })?.notes.length ?? 0;
+					return {
+						summary: { noteCount },
+						attention: noteCount > 0 ? "working" : "none",
+					};
+				},
 			});
 		});
 		const labWorker = defineFacet((_host, self) => {

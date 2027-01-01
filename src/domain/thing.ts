@@ -2,6 +2,7 @@
 // a standard Pi Roam `ThingKind` with zero duplicated schemas.
 
 import {
+	type Contract,
 	event,
 	type EventDeclaration,
 	type JsonValue,
@@ -78,6 +79,11 @@ export interface DefineDomainThingConfig<
 	/** Who may make one (left out: only its plugin's server code). E.g. `{ atLeast: editor }`. */
 	readonly make?: Parameters<Plugin<string>["thing"]>[1]["make"] | undefined;
 	readonly seed?: { readonly name: string; readonly input: Input["Type"] } | undefined;
+	/** Optional Pi Roam ThingsList row summary declaration (required if `serveDomainThing`'s `rowFacts` returns `summary`). */
+	readonly summary?: Parameters<Plugin<string>["thing"]>[1]["summary"] | undefined;
+	readonly placeAtLeast?: Parameters<Plugin<string>["thing"]>[1]["placeAtLeast"] | undefined;
+	readonly override?: Parameters<Plugin<string>["thing"]>[1]["override"] | undefined;
+	readonly appliesOnlyBelow?: Parameters<Plugin<string>["thing"]>[1]["appliesOnlyBelow"] | undefined;
 	readonly ticks: Ticks;
 	/** Default tick granting all views (defaults to `"read"` or first declared tick). */
 	readonly readTick?: (keyof Ticks & string) | undefined;
@@ -108,7 +114,7 @@ export function defineDomainThing<
 >(
 	plug: Plugin<P>,
 	config: DefineDomainThingConfig<Agg, Views, Input, Ticks, Events, IdField>,
-): DomainThing<ThingKind<any, any, any>, Agg, Views, Input, Events, IdField> {
+): DomainThing<ThingKind<Contract, Input["Type"], unknown>, Agg, Views, Input, Events, IdField> {
 	const tickNames = Object.keys(config.ticks);
 	if (tickNames.length === 0) {
 		throw new Error(`defineDomainThing("${config.name}"): at least one tick is required`);
@@ -195,6 +201,10 @@ export function defineDomainThing<
 		input: toPiSchema(config.input),
 		...(config.make !== undefined ? { make: config.make } : {}),
 		...(config.seed !== undefined ? { seed: config.seed } : {}),
+		...(config.summary !== undefined ? { summary: config.summary } : {}),
+		...(config.placeAtLeast !== undefined ? { placeAtLeast: config.placeAtLeast } : {}),
+		...(config.override !== undefined ? { override: config.override } : {}),
+		...(config.appliesOnlyBelow !== undefined ? { appliesOnlyBelow: config.appliesOnlyBelow } : {}),
 		state,
 		methods: methods as any,
 		...(Object.keys(eventSchemas).length > 0 ? { events: eventSchemas as any } : {}),
@@ -213,7 +223,7 @@ export function defineDomainThing<
 		views: initialViews,
 	} as unknown as JsonValue;
 
-	const storeValue = plug.thingValue(kind as ThingKind<any, any, any>, `${config.name}-store`, {
+	const storeValue = plug.thingValue(kind as ThingKind<Contract, any, unknown>, `${config.name}-store`, {
 		version: storeVersion,
 		schema: unknown() as unknown as PiSchema<JsonValue>,
 		empty: emptySnapshot,
@@ -243,7 +253,7 @@ export function defineDomainThing<
 	};
 
 	return Object.assign(kind, { domain }) as unknown as DomainThing<
-		ThingKind<any, any, any>,
+		ThingKind<Contract, Input["Type"], unknown>,
 		Agg,
 		Views,
 		Input,

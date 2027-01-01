@@ -22,6 +22,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { PageConnection } from "@earendil-works/pi-roam/v1/web";
+import * as ContextTag from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -85,10 +86,19 @@ export function formatMessage(message: MessageData, language: Language | undefin
 	return language !== undefined ? renderMessage(message, language) : message.key;
 }
 
+/** Per-island debug channel returned by `EffectUiDebugSink.attachIsland`. */
+export interface IslandDebugChannel {
+	readonly messageLog?: MessageLog.MessageLog | undefined;
+	readonly controllables?: BrowserHost.Controllables | undefined;
+	readonly dispose: () => void;
+}
+
 /** Optional debug sink contributed by companion plugins (e.g., `igouss.effect-ui-devtools`). */
 export interface EffectUiDebugSink {
 	readonly messageLog?: MessageLog.MessageLog | undefined;
 	readonly controllables?: BrowserHost.Controllables | undefined;
+	/** Optional per-island channel factory isolating `seq`/`instance` counters across sibling islands. */
+	readonly attachIsland?: ((islandId: string, componentName: string) => IslandDebugChannel) | undefined;
 }
 
 /** Handle returned by a host-scoped debug sink factory. */
@@ -112,28 +122,59 @@ export const NOOP_CONTROLLABLES: BrowserHost.Controllables = {
 
 /**
  * Dynamic fanout slot for `EffectUiDebugSink`s so `igouss.effect-ui-devtools`
- * can attach and detach live without restarting already-mounted islands.
+ * can attach and detach live without restarting already-mounted islands, while
+ * giving each mounted island its own isolated session channel (`attachIsland`).
  */
 export interface DebugSinkSlot {
 	readonly messageLog: MessageLog.MessageLog;
 	readonly controllables: BrowserHost.Controllables;
+	readonly attachIsland: (
+		islandId: string,
+		componentName: string,
+	) => {
+		readonly messageLog: MessageLog.MessageLog;
+		readonly controllables: BrowserHost.Controllables;
+		readonly dispose: () => void;
+	};
 	readonly setSinks: (sinks: readonly EffectUiDebugSink[]) => void;
 	readonly dispose: () => void;
+}
+
+interface ActiveIsland {
+	readonly id: string;
+	readonly componentName: string;
+	readonly roots: Set<BrowserHost.Controllable>;
+	readonly channels: Map<EffectUiDebugSink, IslandDebugChannel>;
+	readonly rootRegs: Map<EffectUiDebugSink, Map<BrowserHost.Controllable, () => void>>;
 }
 
 function createDebugSinkSlot(): DebugSinkSlot {
 	let sinks: readonly EffectUiDebugSink[] = [];
 	const mountedRoots = new Set<BrowserHost.Controllable>();
 	const sinkRegistrations = new Map<EffectUiDebugSink, Map<BrowserHost.Controllable, () => void>>();
+	const islands = new Map<string, ActiveIsland>();
 
-	const detachSink = (sink: EffectUiDebugSink) => {
+	const detachSinkGlobal = (sink: EffectUiDebugSink) => {
 		const regs = sinkRegistrations.get(sink);
-		if (regs === undefined) return;
-		sinkRegistrations.delete(sink);
-		for (const unreg of regs.values()) unreg();
+		if (regs !== undefined) {
+			sinkRegistrations.delete(sink);
+			for (const unreg of regs.values()) unreg();
+		}
+		for (const island of islands.values()) {
+			const iRegs = island.rootRegs.get(sink);
+			if (iRegs !== undefined) {
+				island.rootRegs.delete(sink);
+				for (const unreg of iRegs.values()) unreg();
+			}
+			const ch = island.channels.get(sink);
+			if (ch !== undefined) {
+				island.channels.delete(sink);
+				ch.dispose();
+			}
+		}
 	};
 
-	const attachRootToSink = (sink: EffectUiDebugSink, root: BrowserHost.Controllable) => {
+	const attachRootToGlobalSink = (sink: EffectUiDebugSink, root: BrowserHost.Controllable) => {
 		if (sink.controllables === undefined) return;
 		let regs = sinkRegistrations.get(sink);
 		if (regs === undefined) {
@@ -143,18 +184,41 @@ function createDebugSinkSlot(): DebugSinkSlot {
 		if (!regs.has(root)) regs.set(root, sink.controllables.register(root));
 	};
 
+	const attachIslandToSink = (island: ActiveIsland, sink: EffectUiDebugSink) => {
+		if (sink.attachIsland !== undefined) {
+			if (!island.channels.has(sink)) {
+				const ch = sink.attachIsland(island.id, island.componentName);
+				island.channels.set(sink, ch);
+			}
+		}
+		const targetCtrl = island.channels.get(sink)?.controllables ?? sink.controllables;
+		if (targetCtrl === undefined) return;
+		let regs = island.rootRegs.get(sink);
+		if (regs === undefined) {
+			regs = new Map();
+			island.rootRegs.set(sink, regs);
+		}
+		for (const root of island.roots) {
+			if (!regs.has(root)) regs.set(root, targetCtrl.register(root));
+		}
+	};
+
+	const logFailure = (entry: MessageLog.Entry) => {
+		if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
+			reportError(
+				`effect-ui: ${entry.component} (${entry._tag})`,
+				(entry as { readonly cause?: unknown }).cause ?? entry,
+				BACKGROUND_CONTEXT,
+			);
+		}
+	};
+
 	const messageLog: MessageLog.MessageLog = {
 		get enabled() {
 			return true;
 		},
 		record: (entry) => {
-			if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
-				reportError(
-					`effect-ui: ${entry.component} (${entry._tag})`,
-					(entry as { readonly cause?: unknown }).cause ?? entry,
-					BACKGROUND_CONTEXT,
-				);
-			}
+			logFailure(entry);
 			for (const sink of sinks) {
 				sink.messageLog?.record(entry);
 			}
@@ -164,7 +228,7 @@ function createDebugSinkSlot(): DebugSinkSlot {
 	const controllables: BrowserHost.Controllables = {
 		register: (root) => {
 			mountedRoots.add(root);
-			for (const sink of sinks) attachRootToSink(sink, root);
+			for (const sink of sinks) attachRootToGlobalSink(sink, root);
 			return () => {
 				mountedRoots.delete(root);
 				for (const regs of sinkRegistrations.values()) {
@@ -178,22 +242,86 @@ function createDebugSinkSlot(): DebugSinkSlot {
 		},
 	};
 
+	const attachIsland = (islandId: string, componentName: string) => {
+		const island: ActiveIsland = {
+			id: islandId,
+			componentName,
+			roots: new Set(),
+			channels: new Map(),
+			rootRegs: new Map(),
+		};
+		islands.set(islandId, island);
+		for (const sink of sinks) attachIslandToSink(island, sink);
+
+		const islandMessageLog: MessageLog.MessageLog = {
+			get enabled() {
+				return true;
+			},
+			record: (entry) => {
+				logFailure(entry);
+				for (const sink of sinks) {
+					const ch = island.channels.get(sink);
+					if (ch !== undefined) {
+						ch.messageLog?.record(entry);
+					} else {
+						sink.messageLog?.record(entry);
+					}
+				}
+			},
+		};
+
+		const islandControllables: BrowserHost.Controllables = {
+			register: (root) => {
+				island.roots.add(root);
+				for (const sink of sinks) attachIslandToSink(island, sink);
+				return () => {
+					island.roots.delete(root);
+					for (const regs of island.rootRegs.values()) {
+						const unreg = regs.get(root);
+						if (unreg !== undefined) {
+							regs.delete(root);
+							unreg();
+						}
+					}
+				};
+			},
+		};
+
+		return {
+			messageLog: islandMessageLog,
+			controllables: islandControllables,
+			dispose: () => {
+				islands.delete(islandId);
+				for (const regs of island.rootRegs.values()) {
+					for (const unreg of regs.values()) unreg();
+				}
+				island.rootRegs.clear();
+				for (const ch of island.channels.values()) ch.dispose();
+				island.channels.clear();
+				island.roots.clear();
+			},
+		};
+	};
+
 	return {
 		messageLog,
 		controllables,
+		attachIsland,
 		setSinks: (next) => {
 			const nextSet = new Set(next);
 			for (const prev of sinks) {
-				if (!nextSet.has(prev)) detachSink(prev);
+				if (!nextSet.has(prev)) detachSinkGlobal(prev);
 			}
 			sinks = next;
 			for (const sink of next) {
-				for (const root of mountedRoots) attachRootToSink(sink, root);
+				for (const root of mountedRoots) attachRootToGlobalSink(sink, root);
+				for (const island of islands.values()) attachIslandToSink(island, sink);
 			}
 		},
 		dispose: () => {
-			for (const sink of [...sinkRegistrations.keys()]) detachSink(sink);
+			for (const sink of [...sinks]) detachSinkGlobal(sink);
 			mountedRoots.clear();
+			islands.clear();
 			sinks = [];
 		},
 	};
@@ -206,6 +334,12 @@ export type HostTierServices = PiHost | AtomRegistry.AtomRegistry | Query.Cache 
 export interface HostTier {
 	readonly host: Host<PiRoamPrincipal>;
 	readonly atomRegistry: AtomRegistry.AtomRegistry;
+	/** Raw shared `Reactivity` instance (lets consumer bundles construct local `Layer.succeed` with zero cross-bundle Layer AST coupling). */
+	readonly reactivity: ContextTag.Service.Shape<typeof Reactivity.Reactivity>;
+	/** Raw shared `Query.Cache` instance (shared across sibling islands and consumer bundles). */
+	readonly queryCache: ContextTag.Service.Shape<typeof Query.Cache>;
+	/** Raw shared `Query.Connectivity` signal wired to Pi Roam's `PageConnection`. */
+	readonly connectivity: Query.Signal;
 	readonly debugSlot: DebugSinkSlot;
 	readonly layer: Layer.Layer<HostTierServices>;
 	readonly setDebugSinks: (sinks: readonly EffectUiDebugSink[]) => void;
@@ -315,6 +449,8 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 	);
 
 	const sharedCtx = Effect.runSync(Layer.buildWithScope(cacheBaseLayer, tierScope));
+	const queryCache = ContextTag.get(sharedCtx, Query.Cache);
+	const reactivity = ContextTag.get(sharedCtx, Reactivity.Reactivity);
 
 	const layer: Layer.Layer<HostTierServices> = Layer.mergeAll(
 		Layer.succeed(PiHost, host),
@@ -362,6 +498,9 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 	return {
 		host,
 		atomRegistry,
+		reactivity,
+		queryCache,
+		connectivity,
 		debugSlot,
 		layer,
 		setDebugSinks: (sinks) => debugSlot.setSinks(sinks),

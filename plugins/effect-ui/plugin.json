@@ -3,7 +3,7 @@
 	"name": "igouss.effect-ui",
 	"version": "0.1.0",
 	"title": "Effect UI",
-	"description": "Shared Effect 4.2 and Effect UI runtime, Chord bridge, and Elanor-themed kit for authoring Pi Roam plugins with zero bundle duplication.",
+	"description": "Shared Effect 4.2 and Effect UI host-tier runtime (Query.Cache, reactive Pi atoms, live DevTools hooks), Chord bridge, and global Elanor styling for authoring pure-.ts Pi Roam plugins.",
 	"icon": "layers",
 	"default": "on"
 }

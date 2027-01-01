@@ -11,6 +11,12 @@
 	},
 	"license": "MIT",
 	"type": "module",
+	"files": [
+		"src",
+		"plugins",
+		"README.md",
+		"LICENSE"
+	],
 	"chord": {
 		"plugins": [
 			"plugins/effect-ui",

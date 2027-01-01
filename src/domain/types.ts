@@ -2,6 +2,7 @@
 // Web and worker modules import from here so they never pull `@alchemy.run/domain/*`.
 
 import type {
+	Contract,
 	EventDeclaration,
 	JsonValue,
 	MessageData,
@@ -145,13 +146,13 @@ export interface DomainThingMeta<
 	readonly eventTick: string;
 	readonly storeVersion: number;
 	readonly migrateStore?: ((raw: unknown, fromVersion: number) => unknown) | undefined;
-	readonly storeValue: ThingValue<ThingKind<any, any, any>, JsonValue>;
+	readonly storeValue: ThingValue<ThingKind<Contract, any, unknown>, JsonValue>;
 	readonly eventDecls: Readonly<Record<string, EventDeclaration<any>>>;
 }
 
 /** A Pi Roam `ThingKind` enriched with its compiled `@alchemy.run/domain` metadata. */
 export type DomainThing<
-	K extends ThingKind<any, any, any> = ThingKind<any, any, any>,
+	K extends ThingKind<Contract, any, unknown> = ThingKind,
 	Agg extends DomainAggregateClass = DomainAggregateClass,
 	Views extends Readonly<Record<string, DomainViewClass>> = Readonly<Record<string, DomainViewClass>>,
 	Input extends Schema.Top = Schema.Top,

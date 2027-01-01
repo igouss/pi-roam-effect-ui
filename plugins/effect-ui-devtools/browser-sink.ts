@@ -1,8 +1,10 @@
 // Thin CSP-safe browser DevTools sink for `igouss.effect-ui-devtools`.
 // Uses Effect UI's own `MessageLog.makeEncoded` + `BrowserHost.Controllables`,
-// streams WireEntry batches over authenticated `/chord`, handles event-driven
-// `events.controlRequested` (zero polling), and registers CSP-safe WebMCP tools
-// when `document.modelContext` is exposed by the browser.
+// gives every mounted `<EffectIsland />` its own isolated Inspector session id
+// (preventing `seq`/`instance` collisions across sibling islands), handles
+// event-driven `events.controlRequested` (zero polling) with deduplicated
+// reconnect cleanup, and registers CSP-safe WebMCP tools when `document.modelContext`
+// is exposed by the browser.
 
 import {
 	BACKGROUND_CONTEXT,
@@ -11,6 +13,7 @@ import {
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
 	type Reference,
+	reportWarning,
 	type ThingId,
 	ThingsList,
 	type WorkspaceId,
@@ -22,7 +25,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
-import type { EffectUiDebugSink } from "../../src/web/host-tier.ts";
+import type { EffectUiDebugSink, IslandDebugChannel } from "../../src/web/host-tier.ts";
 import {
 	DEFAULT_INSPECTOR_CONFIG,
 	EffectUiInspector,
@@ -54,150 +57,377 @@ export interface BrowserDevToolsSinkHandle {
 	readonly dispose: () => Promise<void>;
 }
 
+interface IslandSessionState {
+	readonly sessionId: string;
+	readonly app: string;
+	readonly scope: Scope.Closeable;
+	readonly controllables: Set<BrowserHost.Controllable>;
+	readonly rawHistory: Array<{
+		readonly seq: number;
+		readonly path: string;
+		readonly recorded: BrowserHost.Recorded;
+	}>;
+	readonly pendingWire: MessageLog.WireEntry[];
+	readonly messageLog: MessageLog.MessageLog;
+	readonly controllablesBridge: BrowserHost.Controllables;
+	pausedAtSeq: number | null;
+	disposed: boolean;
+}
+
 /**
- * Creates a host-scoped `EffectUiDebugSink` streaming WireEntry frames to
- * `EffectUiInspector` and executing `events.controlRequested` (`show-entry`,
- * `resume`, `dispatch`) against mounted `BrowserHost.Controllable` roots.
+ * Creates a host-scoped `EffectUiDebugSink` streaming per-island WireEntry frames
+ * to `EffectUiInspector` and executing `events.controlRequested` (`show-entry`,
+ * `resume`, `dispatch`) against the exact targeted `BrowserHost.Controllable` root.
  */
 export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserDevToolsSinkHandle {
-	const sinkScope = Scope.makeUnsafe();
 	const ac = new AbortController();
 	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
-	const sessionId = `page-${Math.random().toString(36).slice(2, 10)}`;
+	const pageId = `page-${Math.random().toString(36).slice(2, 8)}`;
 
-	const controllables = new Set<BrowserHost.Controllable>();
-	const rawHistory: Array<{ readonly seq: number; readonly path: string; readonly recorded: BrowserHost.Recorded }> = [];
-	const pendingWire: MessageLog.WireEntry[] = [];
+	const islandSessions = new Map<string, IslandSessionState>();
+	let nextIslandSeq = 0;
 
 	let inspectorRef: Reference<typeof EffectUiInspector.contract> | undefined;
 	let config: InspectorConfig = DEFAULT_INSPECTOR_CONFIG;
 	let connected = false;
 	let disposed = false;
 	let webMcpRegistered = false;
+	let warnedAttachFailure = false;
 	const stops: Array<() => void> = [];
+	const liveStops: Array<() => void> = [];
 
-	const stateAtSeq = (targetSeq: number) => (path: string): BrowserHost.Recorded | undefined => {
-		let best: BrowserHost.Recorded | undefined;
-		for (const item of rawHistory) {
-			if (item.seq > targetSeq) break;
-			if (item.path === path) best = item.recorded;
-		}
-		return best;
+	const stopLiveListeners = () => {
+		for (const stop of liveStops) stop();
+		liveStops.length = 0;
 	};
 
-	const flushPending = () => {
+	const stateAtSeqFor =
+		(st: IslandSessionState, targetSeq: number) =>
+		(path: string): BrowserHost.Recorded | undefined => {
+			let best: BrowserHost.Recorded | undefined;
+			for (const item of st.rawHistory) {
+				if (item.seq > targetSeq) break;
+				if (item.path === path) best = item.recorded;
+			}
+			return best;
+		};
+
+	const flushIsland = (st: IslandSessionState) => {
 		const ref = inspectorRef;
-		if (disposed || !connected || !config.streamingEnabled || ref === undefined || pendingWire.length === 0) return;
+		if (
+			disposed ||
+			st.disposed ||
+			!connected ||
+			!config.streamingEnabled ||
+			ref === undefined ||
+			st.pendingWire.length === 0
+		) {
+			return;
+		}
 		const ingest = ref.ingestWireBatch;
 		if (ingest === undefined) return;
-		const batch = pendingWire.splice(0, pendingWire.length);
-		void ingest({ session: sessionId, batch: batch as unknown as JsonValue[] }, ctx).catch(() => {});
+		const batch = st.pendingWire.splice(0, st.pendingWire.length);
+		void ingest(
+			{ session: st.sessionId, app: st.app, batch: batch as unknown as JsonValue[] },
+			ctx,
+		).catch(() => {});
 	};
 
-	const handleControl = async (req: InspectorControlRequest) => {
-		if (disposed || req.session !== sessionId) return;
+	const flushAll = () => {
+		for (const st of islandSessions.values()) flushIsland(st);
+	};
+
+	const reportMeta = (st: IslandSessionState, isConnected: boolean) => {
 		const ref = inspectorRef;
-		const reply = ref?.replyControlResult;
-		const sendReply = async (ok: boolean, result?: JsonValue, error?: string) => {
-			if (reply === undefined || disposed) return;
-			await reply({ id: req.id, ok, ...(result !== undefined ? { result } : {}), ...(error !== undefined ? { error } : {}) }, ctx).catch(() => {});
+		if (!connected || ref?.reportSessionMeta === undefined) return;
+		void ref
+			.reportSessionMeta(
+				{
+					session: st.sessionId,
+					app: st.app,
+					connected: isConnected,
+					pausedAtSeq: st.pausedAtSeq,
+					webMcpRegistered,
+				},
+				ctx,
+			)
+			.catch(() => {});
+	};
+
+	const createIslandState = (sessionId: string, app: string): IslandSessionState => {
+		const scope = Scope.makeUnsafe();
+		const controllables = new Set<BrowserHost.Controllable>();
+		const rawHistory: IslandSessionState["rawHistory"] = [];
+		const pendingWire: MessageLog.WireEntry[] = [];
+
+		const state: IslandSessionState = {
+			sessionId,
+			app,
+			scope,
+			controllables,
+			rawHistory,
+			pendingWire,
+			messageLog: MessageLog.noop,
+			controllablesBridge: {
+				register: (root) => {
+					controllables.add(root);
+					return () => {
+						controllables.delete(root);
+					};
+				},
+			},
+			pausedAtSeq: null,
+			disposed: false,
+		};
+
+		const encodedLog = Effect.runSync(
+			MessageLog.makeEncoded((batch) =>
+				Effect.sync(() => {
+					if (disposed || state.disposed || !config.recordingEnabled) return;
+					for (const entry of batch) {
+						const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
+						pendingWire.push(tagged);
+						if (pendingWire.length > MAX_BUFFER) pendingWire.shift();
+					}
+					flushIsland(state);
+				}),
+			).pipe(Effect.provideService(Scope.Scope, scope)),
+		);
+
+		const messageLog: MessageLog.MessageLog = {
+			get enabled() {
+				return !disposed && !state.disposed && config.recordingEnabled;
+			},
+			record: (entry) => {
+				if (disposed || state.disposed || !config.recordingEnabled) return;
+				if (entry._tag === "Mounted" || entry._tag === "Update") {
+					const rec = entry as unknown as RecordedState;
+					rawHistory.push({
+						seq: rec.seq,
+						path: rec.path,
+						recorded: { model: rec.model, ...(rec.props !== undefined ? { props: rec.props } : {}) },
+					});
+					if (rawHistory.length > MAX_BUFFER) rawHistory.shift();
+				}
+				encodedLog.record(entry);
+			},
+		};
+
+		(state as { messageLog: MessageLog.MessageLog }).messageLog = messageLog;
+		islandSessions.set(sessionId, state);
+		reportMeta(state, true);
+		return state;
+	};
+
+	const disposeIslandState = (st: IslandSessionState) => {
+		if (st.disposed) return;
+		st.disposed = true;
+		islandSessions.delete(st.sessionId);
+		if (connected && inspectorRef?.reportSessionMeta !== undefined) {
+			void inspectorRef
+				.reportSessionMeta(
+					{ session: st.sessionId, app: st.app, connected: false, webMcpRegistered: false },
+					BACKGROUND_CONTEXT,
+				)
+				.catch(() => {});
+		}
+		st.controllables.clear();
+		void Effect.runPromise(Scope.close(st.scope, Exit.void)).catch(() => {});
+	};
+
+	// Fallback single-session state for direct non-island `sink.messageLog` callers.
+	let fallbackState: IslandSessionState | undefined;
+	const getFallbackState = (): IslandSessionState => {
+		if (fallbackState === undefined || fallbackState.disposed) {
+			fallbackState = createIslandState(pageId, "EffectUI");
+		}
+		return fallbackState;
+	};
+
+	const attachIsland = (_islandId: string, componentName: string): IslandDebugChannel => {
+		nextIslandSeq += 1;
+		const safeName = componentName.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || "Island";
+		const sid = `${pageId}:${String(nextIslandSeq)}:${safeName}`;
+		const st = createIslandState(sid, componentName);
+		return {
+			messageLog: st.messageLog,
+			controllables: st.controllablesBridge,
+			dispose: () => disposeIslandState(st),
+		};
+	};
+
+	const handleControl = async (req: InspectorControlRequest): Promise<void> => {
+		const target = islandSessions.get(req.session);
+		if (disposed || target === undefined || target.disposed) return;
+		const ref = inspectorRef;
+		const reply = async (ok: boolean, result?: JsonValue, error?: string) => {
+			if (ref?.replyControlResult === undefined) return;
+			await ref
+				.replyControlResult(
+					{
+						id: req.id,
+						ok,
+						...(result !== undefined ? { result } : {}),
+						...(error !== undefined ? { error } : {}),
+					},
+					ctx,
+				)
+				.catch(() => {});
 		};
 
 		try {
 			if (req.kind === "show-entry") {
-				if (req.seq === undefined) {
-					await sendReply(false, undefined, "Missing seq for show-entry");
+				const targetSeq = req.seq;
+				if (typeof targetSeq !== "number") {
+					await reply(false, undefined, "show-entry requires numeric seq");
 					return;
 				}
-				const lookup = stateAtSeq(req.seq);
-				for (const root of controllables) {
+				const lookup = stateAtSeqFor(target, targetSeq);
+				let paused = 0;
+				for (const root of target.controllables) {
 					await Effect.runPromise(root.pause(lookup));
+					paused += 1;
 				}
-				await sendReply(true, { pausedAtSeq: req.seq });
+				target.pausedAtSeq = targetSeq;
+				reportMeta(target, true);
+				await reply(true, { pausedRoots: paused, seq: targetSeq });
 				return;
 			}
+
 			if (req.kind === "resume") {
-				for (const root of controllables) {
+				let resumed = 0;
+				for (const root of target.controllables) {
 					await Effect.runPromise(root.resume);
+					resumed += 1;
 				}
-				await sendReply(true, { resumed: true });
+				target.pausedAtSeq = null;
+				reportMeta(target, true);
+				await reply(true, { resumedRoots: resumed });
 				return;
 			}
+
 			if (req.kind === "dispatch") {
 				if (!config.dispatchAllowed) {
-					await sendReply(false, undefined, "Dispatch is disabled");
+					await reply(false, undefined, "Dispatch is disabled in Effect UI Inspector settings.");
 					return;
 				}
-				if (req.instance === undefined || !Array.isArray(req.messages)) {
-					await sendReply(false, undefined, "Missing instance or messages");
+				const instanceId = req.instance;
+				const messages = req.messages ?? [];
+				if (typeof instanceId !== "number") {
+					await reply(false, undefined, "dispatch requires numeric instance id");
 					return;
 				}
-				for (const root of controllables) {
-					const inst = root.instance(req.instance);
+				let dispatched = 0;
+				for (const root of target.controllables) {
+					const inst = root.instance(instanceId);
 					if (inst === undefined) continue;
-					const results: unknown[] = [];
-					for (const msg of req.messages) {
-						results.push(await Effect.runPromise(inst.dispatch(msg)));
+					for (const msg of messages) {
+						await Effect.runPromise(inst.dispatch(msg));
+						dispatched += 1;
 					}
-					await sendReply(true, { dispatched: results.length } as JsonValue);
+					break;
+				}
+				if (dispatched === 0 && messages.length > 0) {
+					await reply(false, undefined, `Instance ${String(instanceId)} is not mounted in "${req.session}".`);
 					return;
 				}
-				await sendReply(false, undefined, `Instance ${String(req.instance)} not found on this page`);
+				await reply(true, { dispatched });
 			}
 		} catch (err) {
-			await sendReply(false, undefined, err instanceof Error ? err.message : String(err));
+			await reply(false, undefined, err instanceof Error ? err.message : String(err));
 		}
 	};
 
-	// Optional CSP-safe WebMCP registration on `document.modelContext`.
-	const webMcpTools = ["effect_ui_sessions", "effect_ui_pause", "effect_ui_resume", "effect_ui_dispatch"] as const;
+	// Optional CSP-safe WebMCP registration when browser exposes `document.modelContext`.
 	const registerWebMcp = () => {
-		const doc = globalThis.document as unknown as { readonly modelContext?: WebMcpModelContext } | undefined;
-		const mc = doc?.modelContext;
-		if (mc?.registerTool === undefined) return;
-		webMcpRegistered = true;
-		mc.registerTool({
-			name: "effect_ui_sessions",
-			description: "Return the current page's Effect UI DevTools session id and mounted root paths.",
+		const doc = typeof globalThis.document !== "undefined" ? (globalThis.document as unknown as Record<string, unknown>) : undefined;
+		const mc = doc?.modelContext as WebMcpModelContext | undefined;
+		if (mc === undefined || typeof mc.registerTool !== "function") return;
+
+		const pickTarget = (session?: string): IslandSessionState | undefined =>
+			session !== undefined ? islandSessions.get(session) : [...islandSessions.values()].at(-1);
+
+		const webMcpTools: string[] = [];
+		const reg = (spec: Parameters<NonNullable<WebMcpModelContext["registerTool"]>>[0]) => {
+			try {
+				mc.registerTool!(spec);
+				webMcpTools.push(spec.name);
+				webMcpRegistered = true;
+			} catch {
+				// Ignore unsupported browser modelContext implementation.
+			}
+		};
+
+		reg({
+			name: "effect_ui_list_sessions",
+			description: "List mounted Effect UI island sessions on the current page.",
 			inputSchema: { type: "object", properties: {}, additionalProperties: false },
-			execute: async () => ({ session: sessionId, roots: [...controllables].map((r) => r.path) }),
+			execute: async () =>
+				[...islandSessions.values()].map((s) => ({
+					session: s.sessionId,
+					app: s.app,
+					bufferedEntries: s.rawHistory.length,
+					pausedAtSeq: s.pausedAtSeq,
+				})),
 		});
-		mc.registerTool({
-			name: "effect_ui_pause",
-			description: "Time-travel pause mounted Effect UI roots at sequence number seq.",
-			inputSchema: { type: "object", properties: { seq: { type: "number" } }, required: ["seq"], additionalProperties: false },
+		reg({
+			name: "effect_ui_show_entry",
+			description: "Pause an Effect UI island session on the current page at timeline entry seq.",
+			inputSchema: {
+				type: "object",
+				properties: { session: { type: "string" }, seq: { type: "number" } },
+				required: ["seq"],
+				additionalProperties: false,
+			},
 			execute: async (args) => {
+				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
+				if (target === undefined) throw new Error("No mounted Effect UI island session found");
 				const seq = Number(args.seq);
-				for (const root of controllables) await Effect.runPromise(root.pause(stateAtSeq(seq)));
-				return { ok: true, seq };
+				const lookup = stateAtSeqFor(target, seq);
+				for (const root of target.controllables) await Effect.runPromise(root.pause(lookup));
+				target.pausedAtSeq = seq;
+				return { ok: true, session: target.sessionId, seq };
 			},
 		});
-		mc.registerTool({
+		reg({
 			name: "effect_ui_resume",
-			description: "Resume live rendering on paused Effect UI roots.",
-			inputSchema: { type: "object", properties: {}, additionalProperties: false },
-			execute: async () => {
-				for (const root of controllables) await Effect.runPromise(root.resume);
-				return { ok: true };
+			description: "Resume live rendering on an Effect UI island session on the current page.",
+			inputSchema: {
+				type: "object",
+				properties: { session: { type: "string" } },
+				additionalProperties: false,
+			},
+			execute: async (args) => {
+				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
+				if (target === undefined) throw new Error("No mounted Effect UI island session found");
+				for (const root of target.controllables) await Effect.runPromise(root.resume);
+				target.pausedAtSeq = null;
+				return { ok: true, session: target.sessionId };
 			},
 		});
-		mc.registerTool({
+		reg({
 			name: "effect_ui_dispatch",
 			description: "Dispatch a message to a mounted Effect UI instance (requires dispatchAllowed).",
 			inputSchema: {
 				type: "object",
-				properties: { instance: { type: "number" }, message: {} },
+				properties: {
+					session: { type: "string" },
+					instance: { type: "number" },
+					message: {},
+				},
 				required: ["instance", "message"],
 				additionalProperties: false,
 			},
 			execute: async (args) => {
 				if (!config.dispatchAllowed) throw new Error("Dispatch is disabled");
+				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
+				if (target === undefined) throw new Error("No mounted Effect UI island session found");
 				const id = Number(args.instance);
-				for (const root of controllables) {
+				for (const root of target.controllables) {
 					const inst = root.instance(id);
 					if (inst !== undefined) return Effect.runPromise(inst.dispatch(args.message));
 				}
-				throw new Error(`Instance ${String(id)} not found`);
+				throw new Error(`Instance ${String(id)} not found in "${target.sessionId}"`);
 			},
 		});
 		stops.push(() => {
@@ -205,50 +435,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		});
 	};
 	registerWebMcp();
-
-	// Encode wire entries off the update path using Effect UI's built-in `MessageLog.makeEncoded`.
-	const encodedLog = Effect.runSync(
-		MessageLog.makeEncoded((batch) =>
-			Effect.sync(() => {
-				if (disposed || !config.recordingEnabled) return;
-				for (const entry of batch) {
-					const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
-					pendingWire.push(tagged);
-					if (pendingWire.length > MAX_BUFFER) pendingWire.shift();
-				}
-				flushPending();
-			}),
-		).pipe(Effect.provideService(Scope.Scope, sinkScope)),
-	);
-
-	// Capture raw Model snapshots alongside wire encoding so `Controllable.pause` can paint live trees.
-	const messageLog: MessageLog.MessageLog = {
-		get enabled() {
-			return !disposed && config.recordingEnabled;
-		},
-		record: (entry) => {
-			if (disposed || !config.recordingEnabled) return;
-			if (entry._tag === "Mounted" || entry._tag === "Update") {
-				const rec = entry as unknown as RecordedState;
-				rawHistory.push({
-					seq: rec.seq,
-					path: rec.path,
-					recorded: { model: rec.model, ...(rec.props !== undefined ? { props: rec.props } : {}) },
-				});
-				if (rawHistory.length > MAX_BUFFER) rawHistory.shift();
-			}
-			encodedLog.record(entry);
-		},
-	};
-
-	const controllablesBridge: BrowserHost.Controllables = {
-		register: (root) => {
-			controllables.add(root);
-			return () => {
-				controllables.delete(root);
-			};
-		},
-	};
 
 	// Resolve Pi's root workspace id via `Workspace(PI_WORKSPACE)`, then hold `EffectUiInspector`.
 	void (async () => {
@@ -281,7 +467,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				inspectorRef = ref;
 				stops.push(() => ref.release());
 
-				// Wait for `config` to become live and follow changes.
 				const stateHandle = await ref.state.watch(ctx);
 				if (disposed) {
 					void stateHandle.stop();
@@ -291,18 +476,22 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 				const onLive = async () => {
 					if (disposed || ref.state.value.kind !== "live") return;
+					// Clean up any previous live listeners before re-attaching (prevents duplicates on reconnect).
+					stopLiveListeners();
 					connected = true;
 					if (ref.config !== undefined) {
 						const cfgHandle = await ref.config.watch(ctx);
 						if (!disposed) {
 							config = cfgHandle.value;
-							stops.push(() => void cfgHandle.stop());
+							liveStops.push(() => void cfgHandle.stop());
 							cfgHandle.start(async (call) => {
 								if (!disposed && call.kind === "value") {
 									config = call.value;
-									flushPending();
+									flushAll();
 								}
 							});
+						} else {
+							void cfgHandle.stop();
 						}
 					}
 					if (ref.controlRequested !== undefined) {
@@ -312,24 +501,34 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 							},
 							ctx,
 						);
-						stops.push(() => void evSub.stop());
+						if (!disposed) {
+							liveStops.push(() => void evSub.stop());
+						} else {
+							void evSub.stop();
+						}
 					}
-					void ref.reportSessionMeta?.(
-						{ session: sessionId, connected: true, webMcpRegistered },
-						ctx,
-					).catch(() => {});
-					flushPending();
+					for (const st of islandSessions.values()) {
+						reportMeta(st, true);
+						flushIsland(st);
+					}
 				};
 
-				if (stateHandle.value.kind === "live") {
-					await onLive();
-				} else {
-					stateHandle.start(async (call) => {
-						if (!disposed && call.kind === "value" && call.value.kind === "live") {
-							await onLive();
-						}
-					});
-				}
+				const onStateChange = async (kind: string) => {
+					if (disposed) return;
+					if (kind === "live") {
+						await onLive();
+					} else {
+						connected = false;
+						stopLiveListeners();
+					}
+				};
+
+				await onStateChange(stateHandle.value.kind);
+				stateHandle.start(async (call) => {
+					if (!disposed && call.kind === "value") {
+						await onStateChange(call.value.kind);
+					}
+				});
 			};
 
 			const initialId = findInspectorId(listHandle.value.rows);
@@ -347,29 +546,39 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					}
 				});
 			}
-		} catch {
-			// Inspector unavailable or access denied; remain safely detached.
+		} catch (err) {
+			if (!disposed && !ac.signal.aborted && !warnedAttachFailure) {
+				warnedAttachFailure = true;
+				reportWarning(
+					`effect-ui-devtools: could not attach to EffectUiInspector (${err instanceof Error ? err.message : String(err)})`,
+					BACKGROUND_CONTEXT,
+				);
+			}
 		}
 	})();
 
 	return {
 		sink: {
-			messageLog,
-			controllables: controllablesBridge,
+			attachIsland,
+			messageLog: {
+				get enabled() {
+					return !disposed && config.recordingEnabled;
+				},
+				record: (entry) => getFallbackState().messageLog.record(entry),
+			},
+			controllables: {
+				register: (root) => getFallbackState().controllablesBridge.register(root),
+			},
 		},
 		dispose: async () => {
 			if (disposed) return;
 			disposed = true;
-			if (connected && inspectorRef?.reportSessionMeta !== undefined) {
-				await inspectorRef
-					.reportSessionMeta({ session: sessionId, connected: false, webMcpRegistered: false }, BACKGROUND_CONTEXT)
-					.catch(() => {});
-			}
+			stopLiveListeners();
+			for (const st of [...islandSessions.values()]) disposeIslandState(st);
+			islandSessions.clear();
 			ac.abort();
 			for (const stop of stops) stop();
 			stops.length = 0;
-			controllables.clear();
-			await Effect.runPromise(Scope.close(sinkScope, Exit.void));
 		},
 	};
 }
