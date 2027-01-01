@@ -12,6 +12,7 @@ import {
 	followActiveLanguage,
 	followActiveTheme,
 	type Host,
+	isChordError,
 	type Language,
 	type MessageData,
 	type PiRoamPrincipal,
@@ -35,7 +36,7 @@ import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
 import * as Query from "effect/ui/Query";
 import * as UiAtom from "effect/ui/UiAtom";
-import { DEFAULT_CHORD_TTL, PiHost } from "../chord/index.ts";
+import { DEFAULT_CHORD_TTL, isExpectedTeardownError, PiHost } from "../chord/index.ts";
 
 const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
 
@@ -151,6 +152,15 @@ interface ActiveIsland {
 	readonly rootRegs: Map<EffectUiDebugSink, Map<BrowserHost.Controllable, () => void>>;
 }
 
+function runSinkSafe<T>(what: string, fn: () => T): T | undefined {
+	try {
+		return fn();
+	} catch (err) {
+		reportError(`effect-ui: ${what}`, err, BACKGROUND_CONTEXT);
+		return undefined;
+	}
+}
+
 function createDebugSinkSlot(): DebugSinkSlot {
 	let sinks: readonly EffectUiDebugSink[] = [];
 	const mountedRoots = new Set<BrowserHost.Controllable>();
@@ -161,18 +171,18 @@ function createDebugSinkSlot(): DebugSinkSlot {
 		const regs = sinkRegistrations.get(sink);
 		if (regs !== undefined) {
 			sinkRegistrations.delete(sink);
-			for (const unreg of regs.values()) unreg();
+			for (const unreg of regs.values()) runSinkSafe("debug sink unregister failed", unreg);
 		}
 		for (const island of islands.values()) {
 			const iRegs = island.rootRegs.get(sink);
 			if (iRegs !== undefined) {
 				island.rootRegs.delete(sink);
-				for (const unreg of iRegs.values()) unreg();
+				for (const unreg of iRegs.values()) runSinkSafe("debug sink island unregister failed", unreg);
 			}
 			const ch = island.channels.get(sink);
 			if (ch !== undefined) {
 				island.channels.delete(sink);
-				ch.dispose();
+				runSinkSafe("debug sink island dispose failed", () => ch.dispose());
 			}
 		}
 	};
@@ -184,15 +194,20 @@ function createDebugSinkSlot(): DebugSinkSlot {
 			regs = new Map();
 			sinkRegistrations.set(sink, regs);
 		}
-		if (!regs.has(root)) regs.set(root, sink.controllables.register(root));
+		if (!regs.has(root)) {
+			const unreg = runSinkSafe("debug sink controllables.register failed", () =>
+				sink.controllables!.register(root),
+			);
+			if (unreg !== undefined) regs.set(root, unreg);
+		}
 	};
 
 	const attachIslandToSink = (island: ActiveIsland, sink: EffectUiDebugSink) => {
-		if (sink.attachIsland !== undefined) {
-			if (!island.channels.has(sink)) {
-				const ch = sink.attachIsland(island.id, island.componentName);
-				island.channels.set(sink, ch);
-			}
+		if (sink.attachIsland !== undefined && !island.channels.has(sink)) {
+			const ch = runSinkSafe(`debug sink attachIsland("${island.componentName}") failed`, () =>
+				sink.attachIsland!(island.id, island.componentName),
+			);
+			if (ch !== undefined) island.channels.set(sink, ch);
 		}
 		const targetCtrl = island.channels.get(sink)?.controllables ?? sink.controllables;
 		if (targetCtrl === undefined) return;
@@ -202,14 +217,28 @@ function createDebugSinkSlot(): DebugSinkSlot {
 			island.rootRegs.set(sink, regs);
 		}
 		for (const root of island.roots) {
-			if (!regs.has(root)) regs.set(root, targetCtrl.register(root));
+			if (!regs.has(root)) {
+				const unreg = runSinkSafe("debug sink island controllables.register failed", () =>
+					targetCtrl.register(root),
+				);
+				if (unreg !== undefined) regs.set(root, unreg);
+			}
 		}
 	};
 
 	const logFailure = (entry: MessageLog.Entry) => {
 		if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
+			const rawComp = (entry as { readonly component?: unknown }).component;
+			const label =
+				typeof rawComp === "string" && rawComp.length > 0
+					? rawComp
+					: rawComp !== null && (typeof rawComp === "object" || typeof rawComp === "function")
+						? ((rawComp as { readonly definition?: { readonly name?: string } }).definition?.name ??
+							entry.path ??
+							"Component")
+						: (entry.path ?? "Component");
 			reportError(
-				`effect-ui: ${entry.component} (${entry._tag})`,
+				`effect-ui: ${label} (${entry._tag})`,
 				(entry as { readonly cause?: unknown }).cause ?? entry,
 				BACKGROUND_CONTEXT,
 			);
@@ -223,7 +252,9 @@ function createDebugSinkSlot(): DebugSinkSlot {
 		record: (entry) => {
 			logFailure(entry);
 			for (const sink of sinks) {
-				sink.messageLog?.record(entry);
+				if (sink.messageLog !== undefined) {
+					runSinkSafe("debug sink messageLog.record failed", () => sink.messageLog!.record(entry));
+				}
 			}
 		},
 	};
@@ -238,7 +269,7 @@ function createDebugSinkSlot(): DebugSinkSlot {
 					const unreg = regs.get(root);
 					if (unreg !== undefined) {
 						regs.delete(root);
-						unreg();
+						runSinkSafe("debug sink unregister failed", unreg);
 					}
 				}
 			};
@@ -267,9 +298,11 @@ function createDebugSinkSlot(): DebugSinkSlot {
 				for (const sink of sinks) {
 					const ch = island.channels.get(sink);
 					if (ch !== undefined) {
-						ch.messageLog?.record(entry);
-					} else if (sink.attachIsland === undefined) {
-						sink.messageLog?.record(entry);
+						if (ch.messageLog !== undefined) {
+							runSinkSafe("debug sink island messageLog.record failed", () => ch.messageLog!.record(entry));
+						}
+					} else if (sink.attachIsland === undefined && sink.messageLog !== undefined) {
+						runSinkSafe("debug sink messageLog.record failed", () => sink.messageLog!.record(entry));
 					}
 				}
 			},
@@ -286,7 +319,7 @@ function createDebugSinkSlot(): DebugSinkSlot {
 						const unreg = regs.get(root);
 						if (unreg !== undefined) {
 							regs.delete(root);
-							unreg();
+							runSinkSafe("debug sink island unregister failed", unreg);
 						}
 					}
 				};
@@ -301,10 +334,12 @@ function createDebugSinkSlot(): DebugSinkSlot {
 				islandDisposed = true;
 				islands.delete(islandId);
 				for (const regs of island.rootRegs.values()) {
-					for (const unreg of regs.values()) unreg();
+					for (const unreg of regs.values()) runSinkSafe("debug sink island unregister failed", unreg);
 				}
 				island.rootRegs.clear();
-				for (const ch of island.channels.values()) ch.dispose();
+				for (const ch of island.channels.values()) {
+					runSinkSafe("debug sink island dispose failed", () => ch.dispose());
+				}
 				island.channels.clear();
 				island.roots.clear();
 			},
@@ -371,6 +406,19 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 	const ac = new AbortController();
 	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
 
+	const reportAmbientFailure = (what: string, err: unknown) => {
+		if (isExpectedTeardownError(err, ac.signal)) return;
+		// Minimal test hosts may omit optional chrome facets (`unavailable` / `not_ready` / `forbidden`).
+		if (
+			isChordError(err, "unavailable") ||
+			isChordError(err, "not_ready") ||
+			isChordError(err, "forbidden")
+		) {
+			return;
+		}
+		reportError(`effect-ui: ${what}`, err, BACKGROUND_CONTEXT);
+	};
+
 	// 1. Follow Pi Roam's active language -> `PiLanguageAtom`.
 	const preferred =
 		typeof globalThis.navigator !== "undefined" && Array.isArray(globalThis.navigator.languages)
@@ -383,7 +431,11 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		(lang) => {
 			if (!ac.signal.aborted) atomRegistry.set(PiLanguageAtom, lang);
 		},
-		() => {},
+		(issue) => {
+			if (!ac.signal.aborted) {
+				reportWarning(`effect-ui: language issue (${String(issue)})`, BACKGROUND_CONTEXT);
+			}
+		},
 		ctx,
 	)
 		.then((follower) => {
@@ -393,7 +445,7 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 			}
 			langStop = () => follower.stop();
 		})
-		.catch(() => {});
+		.catch((err) => reportAmbientFailure("followActiveLanguage failed", err));
 
 	// 2. Follow Pi Roam's active theme -> `PiThemeAtom`.
 	const prefersDark =
@@ -414,7 +466,7 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 			}
 			themeStop = () => follower.stop();
 		})
-		.catch(() => {});
+		.catch((err) => reportAmbientFailure("followActiveTheme failed", err));
 
 	// 3. Follow Pi Roam's `PageConnection` registry -> `PiConnectionAtom` + `Query.Connectivity`.
 	let connStop: (() => void) | undefined;
@@ -435,12 +487,15 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 			if (handle.value !== undefined) applyConnection(handle.value);
 			connStop = () => void handle.stop();
 			handle.start(async (call) => {
-				if (!ac.signal.aborted && call.kind === "value" && call.value !== undefined) {
+				if (ac.signal.aborted) return;
+				if (call.kind === "value" && call.value !== undefined) {
 					applyConnection(call.value);
+				} else if (call.kind === "failed") {
+					reportAmbientFailure("PageConnection watch failed", call.error);
 				}
 			});
 		})
-		.catch(() => {});
+		.catch((err) => reportAmbientFailure("PageConnection registry failed", err));
 
 	// 4. Build the shared `Query.Cache` + `Reactivity` once in `tierScope`.
 	const cacheBaseLayer = Query.layer({ idleTimeToLive: DEFAULT_CHORD_TTL }).pipe(
@@ -448,7 +503,10 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		Layer.provide(Layer.succeed(Query.Connectivity, connectivity)),
 		Layer.provide(
 			Layer.succeed(Query.Problems, (problem) => {
-				reportWarning(`effect-ui query problem: ${problem._tag}`, BACKGROUND_CONTEXT);
+				reportWarning(
+					`effect-ui query problem (${problem._tag}): ${problem.message}`,
+					BACKGROUND_CONTEXT,
+				);
 			}),
 		),
 		Layer.provide(
@@ -468,19 +526,27 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 
 	const activeFactoryHandles = new Map<EffectUiDebugSinkFactory, EffectUiDebugSinkHandle>();
 
+	const disposeHandleSafe = (handle: EffectUiDebugSinkHandle): Promise<void> =>
+		Promise.resolve()
+			.then(() => handle.dispose())
+			.catch((err) => {
+				reportError("effect-ui: debug sink dispose failed", err, BACKGROUND_CONTEXT);
+			});
+
 	const setDebugSinkFactories = (factories: readonly EffectUiDebugSinkFactory[]) => {
 		const nextSet = new Set(factories);
 		for (const [factory, handle] of [...activeFactoryHandles.entries()]) {
 			if (!nextSet.has(factory)) {
 				activeFactoryHandles.delete(factory);
-				void handle.dispose().catch(() => {});
+				void disposeHandleSafe(handle);
 			}
 		}
 		const liveSinks: EffectUiDebugSink[] = [];
 		for (const factory of factories) {
 			let handle = activeFactoryHandles.get(factory);
 			if (handle === undefined) {
-				handle = factory(host);
+				handle = runSinkSafe("debug sink factory failed", () => factory(host));
+				if (handle === undefined) continue;
 				activeFactoryHandles.set(factory, handle);
 			}
 			liveSinks.push(handle.sink);
@@ -493,14 +559,16 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		if (disposed) return;
 		disposed = true;
 		ac.abort();
-		langStop?.();
-		themeStop?.();
-		connStop?.();
+		runSinkSafe("followActiveLanguage stop failed", () => langStop?.());
+		runSinkSafe("followActiveTheme stop failed", () => themeStop?.());
+		runSinkSafe("PageConnection stop failed", () => connStop?.());
 		debugSlot.dispose();
 		const handles = [...activeFactoryHandles.values()];
 		activeFactoryHandles.clear();
-		await Promise.all(handles.map((h) => h.dispose().catch(() => {})));
-		await Effect.runPromise(Scope.close(tierScope, Exit.void));
+		await Promise.all(handles.map(disposeHandleSafe));
+		await Effect.runPromise(Scope.close(tierScope, Exit.void)).catch((err) => {
+			reportError("effect-ui: host tier Scope.close failed", err, BACKGROUND_CONTEXT);
+		});
 	};
 
 	return {

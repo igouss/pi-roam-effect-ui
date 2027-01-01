@@ -5,10 +5,12 @@
 // `events.controlRequested` (zero polling).
 
 import {
+	BACKGROUND_CONTEXT,
 	defineFacet,
 	forbidden,
 	invalid,
 	type JsonValue,
+	reportError,
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
@@ -171,6 +173,18 @@ export default defineFacet((host) => {
 				() => {
 					statePublishers.delete(publishLocal);
 					controlEmitters.delete(emitLocal);
+					if (controlEmitters.size === 0 && pendingControls.size > 0) {
+						for (const [id, deferred] of pendingControls.entries()) {
+							Effect.runSync(
+								Deferred.succeed(deferred, {
+									id,
+									ok: false,
+									error: "Effect UI Inspector server closed.",
+								}),
+							);
+						}
+						pendingControls.clear();
+					}
 				},
 			);
 
@@ -213,7 +227,17 @@ export default defineFacet((host) => {
 						wireEntries.push(entry);
 						if (rec.seq > m.lastIngestedSeq) m.lastIngestedSeq = rec.seq;
 					}
-					if (wireEntries.length > 0) inspector.ingest(wireEntries);
+					if (wireEntries.length > 0) {
+						try {
+							inspector.ingest(wireEntries);
+						} catch (err) {
+							reportError("effect-ui-devtools: inspector.ingest failed", err, BACKGROUND_CONTEXT);
+							throw invalid(
+								"args",
+								`Malformed Effect UI wire batch: ${err instanceof Error ? err.message : String(err)}`,
+							);
+						}
+					}
 					broadcastState();
 					return { acceptedCount: wireEntries.length, lastIngestedSeq: m.lastIngestedSeq };
 				},

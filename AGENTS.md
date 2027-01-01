@@ -34,5 +34,6 @@ src/schema.ts  -->  src/chord/*  -->  src/server/* | src/worker/* | src/web/*
   - Capability checks must be fail-closed (`snap.can.<tick> === true` / `!== true`, never `!== false` or `=== false`), and `DomainThing` carries exact `Ticks` into `DomainViewSnapshot<V, Ticks>`.
   - Never call `Object.keys(ticksOf(contract))` (`ticksOf` returns `TickInfo[]`); use `recordKeys(...)` (which rejects arrays via `{ readonly length?: never }`) or iterate `info.name` directly.
   - `AnyMountableComponent` requires `definition.name` (never `Function.prototype.name`, which esbuild minifies), and `EffectIsland` calls `ensureMessageLogRecorder()` so esbuild never tree-shakes `effect/ui/MessageLog`'s `Recorder.make` registration.
-  - Zero `ThingKind<any` in `src/` and zero bare empty `catch {}` blocks in `src/` or `plugins/`.
+  - Zero `ThingKind<any` in `src/`, zero bare empty `catch {}`, zero silent `.catch(() => {} / undefined)`, and zero `Effect.catchCause(() => Effect.void)` in `src/` or `plugins/` (use `isExpectedTeardownError(err, signal)` to filter expected shutdown and report unexpected errors via `reportError`/`reportWarning`).
+  - Worker tools (`defineEffectTool`) must rethrow when `context.abortSignal?.aborted === true` (Pi Roam harness convention), and server post-commit hooks (`rowFacts`, `onCommittedEvents`) must isolate failures via `reportError` rather than rejecting already-committed writes.
 - **Always pass an explicit `timeout`** when running tests in bash, and verify `npm run typecheck && npm test && npm run check:plugin` after changes.

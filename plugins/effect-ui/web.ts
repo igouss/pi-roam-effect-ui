@@ -11,9 +11,11 @@ import {
 	defineFacet,
 	type Host,
 	type PiRoamPrincipal,
+	reportError,
 	Translations,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
+import { isExpectedTeardownError } from "../../src/chord/errors.ts";
 import {
 	createHostTier,
 	type EffectUiDebugSinkFactory,
@@ -69,12 +71,19 @@ export default defineFacet((host, self) => {
 						applyFactories(handle.value ?? []);
 						stopWatch = () => void handle.stop();
 						handle.start(async (call) => {
-							if (!ac.signal.aborted && call.kind === "value") {
+							if (ac.signal.aborted) return;
+							if (call.kind === "value") {
 								applyFactories(call.value ?? []);
+							} else if (!isExpectedTeardownError(call.error, ac.signal)) {
+								reportError("effect-ui: EffectUiDebugSinks watch failed", call.error, BACKGROUND_CONTEXT);
 							}
 						});
 					})
-					.catch(() => {});
+					.catch((err) => {
+						if (!isExpectedTeardownError(err, ac.signal)) {
+							reportError("effect-ui: EffectUiDebugSinks watch failed", err, BACKGROUND_CONTEXT);
+						}
+					});
 
 				return {
 					stop: async () => {
@@ -82,7 +91,12 @@ export default defineFacet((host, self) => {
 						stopWatch?.();
 						const all = [...tiers.values()];
 						tiers.clear();
-						await Promise.all(all.map((t) => t.dispose()));
+						const results = await Promise.allSettled(all.map((t) => t.dispose()));
+						for (const res of results) {
+							if (res.status === "rejected") {
+								reportError("effect-ui: host tier dispose failed", res.reason, BACKGROUND_CONTEXT);
+							}
+						}
 					},
 				};
 			},

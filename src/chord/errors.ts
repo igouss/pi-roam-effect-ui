@@ -5,10 +5,47 @@ import {
 	isChordError,
 	type Language,
 	type MessageData,
+	PluginError,
 	renderMessage,
 } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 import { PiMessageDataSchema } from "../schema.ts";
+
+const isTaggedChordError = (
+	error: unknown,
+	tag: "ChordUnavailableError" | "ChordFailedError",
+): error is {
+	readonly _tag: "ChordUnavailableError" | "ChordFailedError";
+	readonly message: string;
+	readonly code?: string | undefined;
+	readonly i18n?: MessageData | undefined;
+} =>
+	typeof error === "object" &&
+	error !== null &&
+	(error as { readonly _tag?: unknown })._tag === tag &&
+	typeof (error as { readonly message?: unknown }).message === "string";
+
+/** Cross-bundle-safe guard for `ChordUnavailableError` (matches `instanceof` or structural `_tag`). */
+export function isChordUnavailableError(error: unknown): error is ChordUnavailableError {
+	return error instanceof ChordUnavailableError || isTaggedChordError(error, "ChordUnavailableError");
+}
+
+/** Cross-bundle-safe guard for `ChordFailedError` (matches `instanceof` or structural `_tag`). */
+export function isChordFailedError(error: unknown): error is ChordFailedError {
+	return error instanceof ChordFailedError || isTaggedChordError(error, "ChordFailedError");
+}
+
+/**
+ * Returns `true` for expected lifecycle teardown rejections (`AbortSignal`
+ * aborted, Chord `aborted`/`released`, or `AbortError`) that should not trigger
+ * error or warning reports during unmount/reload.
+ */
+export function isExpectedTeardownError(error: unknown, signal?: AbortSignal): boolean {
+	if (signal?.aborted === true) return true;
+	if (isChordError(error, "aborted") || isChordError(error, "released")) return true;
+	if (error instanceof Error && error.name === "AbortError") return true;
+	return false;
+}
 
 const extractMessageData = (error: unknown): MessageData | undefined => {
 	if (!isChordError(error)) return undefined;
@@ -29,7 +66,7 @@ const extractMessageData = (error: unknown): MessageData | undefined => {
 
 /** Formats any Chord or JS error into a human-readable string, using `language` when available. */
 export function formatChordError(error: unknown, language?: Language): string {
-	if (error instanceof ChordUnavailableError || error instanceof ChordFailedError) {
+	if (isChordUnavailableError(error) || isChordFailedError(error)) {
 		if (error.i18n !== undefined && language !== undefined) {
 			return renderMessage(error.i18n, language);
 		}
@@ -65,19 +102,48 @@ export class ChordFailedError extends Schema.TaggedError<ChordFailedError>()(
 
 export type ChordErrorValue = ChordUnavailableError | ChordFailedError;
 
-const UNAVAILABLE_CODES = new Set(["denied", "forbidden", "revoked", "gone", "not_found"]);
+// Actual `ChordErrorCode` values representing denial, revocation, or absence.
+const UNAVAILABLE_CODES = new Set(["forbidden", "gone"]);
 
-/** Converts any thrown Chord error into `ChordUnavailableError` or `ChordFailedError`. */
+const extractErrorCode = (error: unknown): string | undefined => {
+	if (isChordError(error)) return error.code;
+	if (error instanceof PluginError) return error.code;
+	if (
+		typeof error === "object" &&
+		error !== null &&
+		typeof (error as { readonly code?: unknown }).code === "string" &&
+		(error as { readonly name?: unknown }).name === "PluginError"
+	) {
+		return (error as { readonly code: string }).code;
+	}
+	return undefined;
+};
+
+/** Converts any thrown Chord, Plugin, or JS error into `ChordUnavailableError` or `ChordFailedError`. */
 export function toChordError(error: unknown): ChordErrorValue {
 	if (error instanceof ChordUnavailableError || error instanceof ChordFailedError) return error;
+	if (isTaggedChordError(error, "ChordUnavailableError")) {
+		return new ChordUnavailableError({
+			message: error.message,
+			...(error.i18n !== undefined ? { i18n: error.i18n } : {}),
+		});
+	}
+	if (isTaggedChordError(error, "ChordFailedError")) {
+		return new ChordFailedError({
+			message: error.message,
+			...(error.code !== undefined ? { code: error.code } : {}),
+			...(error.i18n !== undefined ? { i18n: error.i18n } : {}),
+		});
+	}
 	const i18n = extractMessageData(error);
 	const message = formatChordError(error);
 	if (isChordError(error) && UNAVAILABLE_CODES.has(error.code)) {
 		return new ChordUnavailableError({ message, ...(i18n !== undefined ? { i18n } : {}) });
 	}
+	const code = extractErrorCode(error);
 	return new ChordFailedError({
 		message,
-		...(isChordError(error) ? { code: error.code } : {}),
+		...(code !== undefined ? { code } : {}),
 		...(i18n !== undefined ? { i18n } : {}),
 	});
 }
@@ -85,6 +151,12 @@ export function toChordError(error: unknown): ChordErrorValue {
 /** Converts a denial/ended cause directly into `ChordUnavailableError`. */
 export function toChordUnavailable(error: unknown, fallback = "Not available"): ChordUnavailableError {
 	if (error instanceof ChordUnavailableError) return error;
+	if (isTaggedChordError(error, "ChordUnavailableError")) {
+		return new ChordUnavailableError({
+			message: error.message,
+			...(error.i18n !== undefined ? { i18n: error.i18n } : {}),
+		});
+	}
 	const i18n = extractMessageData(error);
 	const message = error === undefined ? fallback : formatChordError(error);
 	return new ChordUnavailableError({ message, ...(i18n !== undefined ? { i18n } : {}) });

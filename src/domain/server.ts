@@ -7,13 +7,17 @@
 
 import {
 	BACKGROUND_CONTEXT,
+	ChordError,
 	type Ctx,
 	type FacetHost,
 	type FacetSelf,
 	invalid,
+	isChordError,
 	type JsonValue,
 	type PiRoamPrincipal,
+	PluginError,
 	reportError,
+	reportWarning,
 	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -144,13 +148,15 @@ export function serveDomainThing<R = never>(
 		ctx: Ctx<PiRoamPrincipal>,
 	) => {
 		if (options?.rowFacts === undefined) return;
-		const facts = options.rowFacts({ workspace, thing, views: viewValues });
-		if (facts === undefined) return;
 		try {
+			const facts = options.rowFacts({ workspace, thing, views: viewValues });
+			if (facts === undefined) return;
 			const thingsRef = await ctx.get(Things, {});
 			await setRowFacts(thingsRef, domainThing, { row: thing, ...facts } as any, ctx);
 		} catch (err) {
-			reportError(`${domainThing.name}: setRowFacts failed`, err, BACKGROUND_CONTEXT);
+			if (ctx.abortSignal?.aborted !== true) {
+				reportError(`${domainThing.name}: setRowFacts failed`, err, ctx);
+			}
 		}
 	};
 
@@ -190,7 +196,15 @@ export function serveDomainThing<R = never>(
 				eventChannels.set(evKey, self.events());
 			}
 			const emitChannel = (channel: string, payload: unknown) => {
-				eventChannels.get(channel)?.emit(payload);
+				const ch = eventChannels.get(channel);
+				if (ch === undefined) {
+					reportWarning(
+						`${domainThing.name}: emit("${channel}") ignored — event channel is not declared`,
+						BACKGROUND_CONTEXT,
+					);
+					return;
+				}
+				ch.emit(payload);
 			};
 
 			const impl: Record<string, unknown> = {};
@@ -211,7 +225,16 @@ export function serveDomainThing<R = never>(
 				impl[meta.methodName] = async (rawArgs: Record<string, unknown>, ctx: Ctx<PiRoamPrincipal>) => {
 					const nowUtc = Date.now();
 					const cmdInput = { ...(rawArgs ?? {}), [idField]: thing };
-					const cmdInstance = new meta.cls(cmdInput);
+					let cmdInstance: unknown;
+					try {
+						cmdInstance = new meta.cls(cmdInput);
+					} catch (err) {
+						if (isChordError(err) || err instanceof PluginError) throw err;
+						throw invalid(
+							"args",
+							`Invalid arguments for "${meta.cls.tag}": ${err instanceof Error ? err.message : String(err)}`,
+						);
+					}
 					let outcome: DomainExecutionResult | undefined;
 
 					// Fast path: pure sync command directly inside `valueAt.update` (Documents.line!).
@@ -287,7 +310,11 @@ export function serveDomainThing<R = never>(
 							}
 						}
 						if (!committed) {
-							throw invalid("params", `OCC conflict executing "${meta.cls.tag}" after ${MAX_OCC_ATTEMPTS} attempts`);
+							throw new ChordError({
+								code: "unavailable",
+								reason: "busy",
+								message: `OCC conflict executing "${meta.cls.tag}" after ${MAX_OCC_ATTEMPTS} attempts`,
+							});
 						}
 					}
 
@@ -305,17 +332,25 @@ export function serveDomainThing<R = never>(
 						if (eventChannels.has(ev._tag)) emitChannel(ev._tag, ev);
 					}
 					if (options?.onCommittedEvents !== undefined) {
-						await runOptionalHook(
-							ctx,
-							options.onCommittedEvents({
-								workspace,
-								thing,
-								events: outcome.events,
-								views: outcome.views,
-								emit: emitChannel,
-							}),
-							runtime,
-						);
+						try {
+							await runOptionalHook(
+								ctx,
+								options.onCommittedEvents({
+									workspace,
+									thing,
+									events: outcome.events,
+									views: outcome.views,
+									emit: emitChannel,
+								}),
+								runtime,
+							);
+						} catch (err) {
+							// Isolate post-commit hook failures: state is already persisted in SQLite,
+							// so rejecting here would mislead callers into retrying a committed write.
+							if (ctx.abortSignal?.aborted !== true) {
+								reportError(`${domainThing.name}: onCommittedEvents failed`, err, ctx);
+							}
+						}
 					}
 					if (options?.rowFacts !== undefined) {
 						await publishRowFacts(workspace, thing, outcome.views, ctx);

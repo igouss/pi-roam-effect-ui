@@ -19,6 +19,9 @@ export {
 	ChordFailedError,
 	ChordUnavailableError,
 	formatChordError,
+	isChordFailedError,
+	isChordUnavailableError,
+	isExpectedTeardownError,
 	toChordError,
 	toChordUnavailable,
 } from "./errors.ts";

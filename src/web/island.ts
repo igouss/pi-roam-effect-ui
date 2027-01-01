@@ -14,6 +14,7 @@ import {
 	useRegistry,
 	type ViewRoute,
 } from "@earendil-works/pi-roam/v1/web";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -26,7 +27,7 @@ import * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
 import * as Query from "effect/ui/Query";
 import type * as Renderer from "effect/ui/Renderer";
-import { PiHost } from "../chord/index.ts";
+import { formatChordError, PiHost } from "../chord/index.ts";
 import {
 	createElement,
 	type FunctionComponent,
@@ -85,6 +86,8 @@ export interface EffectIslandProps<Props = Record<string, unknown>, Events = unk
 	readonly onEmit?: ((event: Events) => void) | undefined;
 	readonly className?: string | undefined;
 	readonly unavailableFallback?: ReactNode;
+	/** Optional fallback rendered if `BrowserHost.mountEffect` fails (defaults to an inline error alert). */
+	readonly errorFallback?: ReactNode | ((error: Error) => ReactNode) | undefined;
 	// biome-ignore lint/suspicious/noExplicitAny: heterogeneous command bindings
 	readonly commands?: ReadonlyArray<IslandCommand<any, Msg>> | undefined;
 }
@@ -131,6 +134,7 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 	const host = useHost() as unknown as Host<PiRoamPrincipal>;
 	const provider = useRegistry(EffectUiHost);
 	const [resolvedTier, setResolvedTier] = useState<HostTier | undefined>(undefined);
+	const [mountError, setMountError] = useState<Error | undefined>(undefined);
 
 	useEffect(() => {
 		if (islandProps.tier !== undefined || provider === undefined) return;
@@ -194,12 +198,45 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 
 		const providedComponent = Component.provide(islandProps.component as never, [fullLayer as never]);
 		const inspect = islandProps.inspect !== false;
-		if (inspect) ensureMessageLogRecorder();
+		ensureMessageLogRecorder();
 		const componentName = islandProps.component.definition.name;
 		const islandDebug =
 			inspect && typeof tier.debugSlot.attachIsland === "function"
 				? tier.debugSlot.attachIsland(reactId, componentName)
 				: undefined;
+
+		let cancelled = false;
+		let root: Renderer.Root<unknown, unknown, unknown> | undefined;
+		setMountError(undefined);
+
+		const delegateLog = inspect ? (islandDebug?.messageLog ?? tier.debugSlot.messageLog) : undefined;
+		const islandMessageLog: MessageLog.MessageLog = {
+			get enabled() {
+				return !cancelled;
+			},
+			record: (entry) => {
+				delegateLog?.record(entry);
+				if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
+					const squashed = Cause.squash(entry.cause);
+					if (!inspect) {
+						const rawComp = (entry as { readonly component?: unknown }).component;
+						const label =
+							typeof rawComp === "string" && rawComp.length > 0
+								? rawComp
+								: rawComp !== null && (typeof rawComp === "object" || typeof rawComp === "function")
+									? ((rawComp as { readonly definition?: { readonly name?: string } }).definition?.name ??
+										componentName)
+									: componentName;
+						reportError(`effect-ui: ${label} (${entry._tag})`, squashed, BACKGROUND_CONTEXT);
+					}
+					if (!cancelled && (entry._tag === "LayerFailed" || entry.instance === 0)) {
+						const errObj =
+							squashed instanceof Error ? squashed : new Error(formatChordError(squashed));
+						setMountError(errObj);
+					}
+				}
+			},
+		};
 
 		let mountEffect: Effect.Effect<Renderer.Root<unknown, unknown, unknown>, unknown, unknown> =
 			BrowserHost.mountEffect(
@@ -212,10 +249,7 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 					onEmit: (ev: unknown) => latestOnEmitRef.current?.(ev as Events),
 				},
 			).pipe(
-				Effect.provideService(
-					MessageLog.MessageLog,
-					inspect ? (islandDebug?.messageLog ?? tier.debugSlot.messageLog) : MessageLog.noop,
-				),
+				Effect.provideService(MessageLog.MessageLog, islandMessageLog),
 				Effect.provideService(
 					BrowserHost.Controllables,
 					inspect ? (islandDebug?.controllables ?? tier.debugSlot.controllables) : NOOP_CONTROLLABLES,
@@ -228,9 +262,6 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 			);
 		}
 
-		let cancelled = false;
-		let root: Renderer.Root<unknown, unknown, unknown> | undefined;
-
 		void Effect.runPromise(
 			mountEffect.pipe(Effect.provideService(Scope.Scope, islandScope)) as Effect.Effect<
 				Renderer.Root<unknown, unknown, unknown>,
@@ -242,34 +273,74 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 				if (cancelled) return;
 				root = mounted;
 				rootRef.current = mounted;
-				mounted.setProps(mountedPropsRef.current);
+				try {
+					mounted.setProps(mountedPropsRef.current);
+				} catch (err) {
+					reportError(`effect-ui: ${componentName} setProps failed`, err, BACKGROUND_CONTEXT);
+				}
 			})
 			.catch((err) => {
-				if (!cancelled) reportError("effect-ui: mountEffect failed", err, BACKGROUND_CONTEXT);
+				if (cancelled) return;
+				const errorObj = err instanceof Error ? err : new Error(String(err));
+				reportError(`effect-ui: ${componentName} mountEffect failed`, err, BACKGROUND_CONTEXT);
+				setMountError(errorObj);
 			});
 
 		return () => {
 			cancelled = true;
 			if (rootRef.current === root) rootRef.current = undefined;
-			void Effect.runPromise(Scope.close(islandScope, Exit.void)).finally(() => {
-				islandDebug?.dispose();
-			});
+			void Effect.runPromise(Scope.close(islandScope, Exit.void))
+				.catch((err) => {
+					reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
+				})
+				.finally(() => {
+					islandDebug?.dispose();
+				});
 		};
 	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);
 
 	// Forward reactive prop updates without remounting the island.
 	useEffect(() => {
 		mountedPropsRef.current = islandProps.props;
-		rootRef.current?.setProps(islandProps.props);
-	}, [islandProps.props]);
+		try {
+			rootRef.current?.setProps(islandProps.props);
+		} catch (err) {
+			reportError(
+				`effect-ui: ${islandProps.component.definition.name} setProps failed`,
+				err,
+				BACKGROUND_CONTEXT,
+			);
+		}
+	}, [islandProps.props, islandProps.component]);
 
 	if (tier === undefined) {
 		return islandProps.unavailableFallback ?? null;
 	}
 
 	const send = (msg: unknown) => {
-		rootRef.current?.send(msg);
+		try {
+			rootRef.current?.send(msg);
+		} catch (err) {
+			reportError(
+				`effect-ui: ${islandProps.component.definition.name} send failed`,
+				err,
+				BACKGROUND_CONTEXT,
+			);
+		}
 	};
+
+	const renderedMountError =
+		mountError !== undefined
+			? typeof islandProps.errorFallback === "function"
+				? islandProps.errorFallback(mountError)
+				: islandProps.errorFallback !== undefined
+					? islandProps.errorFallback
+					: createElement(
+							"div",
+							{ className: "eui-notice", "data-tone": "negative", role: "alert" },
+							`Failed to mount ${islandProps.component.definition.name}: ${mountError.message}`,
+						)
+			: null;
 
 	return createElement(
 		Fragment,
@@ -278,6 +349,7 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 			ref: containerRef,
 			className: islandProps.className ? `eui-root ${islandProps.className}` : "eui-root",
 		}),
+		renderedMountError,
 		islandProps.commands?.map((binding, idx) =>
 			createElement(IslandCommandBinder, { key: idx, binding, send }),
 		),
@@ -304,6 +376,7 @@ export function effectView<Comp extends AnyMountableComponent>(
 		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
 		readonly inspect?: boolean | undefined;
 		readonly className?: string | undefined;
+		readonly errorFallback?: ReactNode | ((error: Error) => ReactNode) | undefined;
 		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
 	},
 ): FunctionComponent<unknown>;
@@ -316,6 +389,7 @@ export function effectView<Comp extends AnyMountableComponent, OuterProps>(
 		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
 		readonly inspect?: boolean | undefined;
 		readonly className?: string | undefined;
+		readonly errorFallback?: ReactNode | ((error: Error) => ReactNode) | undefined;
 		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
 	},
 ): FunctionComponent<OuterProps>;
@@ -328,6 +402,7 @@ export function effectView<Comp extends AnyMountableComponent, OuterProps = any>
 		readonly commands?: ReadonlyArray<IslandCommand<any, ComponentMsgOf<Comp>>> | undefined;
 		readonly inspect?: boolean | undefined;
 		readonly className?: string | undefined;
+		readonly errorFallback?: ReactNode | ((error: Error) => ReactNode) | undefined;
 		readonly onEmit?: ((event: ComponentEventsOf<Comp>) => void) | undefined;
 	},
 ): FunctionComponent<OuterProps> {
@@ -352,10 +427,11 @@ export function effectView<Comp extends AnyMountableComponent, OuterProps = any>
 			inspect: options?.inspect,
 			route,
 			className: options?.className,
+			errorFallback: options?.errorFallback,
 			commands: options?.commands,
 			onEmit: options?.onEmit as ((ev: unknown) => void) | undefined,
 		});
 	}
-	EffectViewBridge.displayName = `EffectView(${String((component as { readonly name?: string }).name ?? "Component")})`;
+	EffectViewBridge.displayName = `EffectView(${component.definition.name})`;
 	return EffectViewBridge;
 }

@@ -18,5 +18,14 @@ or {
 	},
 	`$obj.can.$tick === false` as $match where {
 		register_diagnostic(span=$match, message="Negative capability check (.can.<tick> === false) can misclassify missing ticks as allowed; check !== true instead.", severity="error")
+	},
+	`$p.catch(() => {})` as $match where {
+		register_diagnostic(span=$match, message="Silent .catch(() => {}) hides runtime failures; filter expected teardown via isExpectedTeardownError and reportError/reportWarning otherwise.", severity="error")
+	},
+	`$p.catch(() => undefined)` as $match where {
+		register_diagnostic(span=$match, message="Silent .catch(() => undefined) hides runtime failures; filter expected teardown via isExpectedTeardownError and reportError/reportWarning otherwise.", severity="error")
+	},
+	`Effect.catchCause(() => Effect.void)` as $match where {
+		register_diagnostic(span=$match, message="Silent Effect.catchCause(() => Effect.void) swallows errors and defects; inspect Cause and report unexpected failures.", severity="error")
 	}
 }

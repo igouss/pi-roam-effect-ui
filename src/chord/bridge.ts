@@ -4,6 +4,7 @@
 
 import {
 	BACKGROUND_CONTEXT,
+	ChordError,
 	type Context,
 	type Contract,
 	type EventMember,
@@ -114,7 +115,9 @@ export function runChordEffect<A, E, R>(
 	const signal = ctx.abortSignal;
 	if (signal?.aborted) {
 		return Promise.reject(
-			signal.reason instanceof Error ? signal.reason : new Error("Chord context already aborted"),
+			signal.reason instanceof Error
+				? signal.reason
+				: new ChordError({ code: "aborted", message: "Chord context already aborted" }),
 		);
 	}
 	const scoped = Effect.provideService(effect, CurrentChordCtx, ctx) as Effect.Effect<
@@ -144,7 +147,11 @@ export function runChordEffect<A, E, R>(
 				return;
 			}
 			if (Cause.hasInterruptsOnly(exit.cause)) {
-				reject(signal?.reason instanceof Error ? signal.reason : new Error("Aborted"));
+				reject(
+					signal?.reason instanceof Error
+						? signal.reason
+						: new ChordError({ code: "aborted", message: "Aborted" }),
+				);
 				return;
 			}
 			reject(Cause.squash(exit.cause));
@@ -299,7 +306,8 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 						mac.abort();
 						void handle?.stop();
 					};
-					memberWatches.set(name, { member: m, stop });
+					const entry = { member: m, stop };
+					memberWatches.set(name, entry);
 					void m
 						.watch(withAbortSignal(mac.signal, BACKGROUND_CONTEXT))
 						.then((h) => {
@@ -309,9 +317,19 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 							}
 							handle = h;
 							evaluate();
+							void h.closed.then((end) => {
+								if (mac.signal.aborted || closed) return;
+								if (memberWatches.get(name) === entry) memberWatches.delete(name);
+								if (end.kind === "failed") {
+									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+								} else {
+									evaluate();
+								}
+							});
 							h.start(async (call) => {
 								if (mac.signal.aborted || closed) return;
 								if (call.kind === "failed") {
+									if (memberWatches.get(name) === entry) memberWatches.delete(name);
 									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
 								} else {
 									evaluate();
@@ -319,6 +337,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 							});
 						})
 						.catch((err) => {
+							if (memberWatches.get(name) === entry) memberWatches.delete(name);
 							if (mac.signal.aborted || closed) return;
 							if (isChordError(err) && err.code === "not_ready") return;
 							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
@@ -409,9 +428,17 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 					}
 					stateStop = () => void h.stop();
 					evaluate();
-					void h.closed.then(() => {
-						if (!closed) {
-							Queue.offerUnsafe(queue, { _tag: "Revoked", error: toChordUnavailable(undefined) });
+					void h.closed.then((end) => {
+						if (closed) return;
+						if (end.kind === "failed") {
+							const err = toChordError(end.error);
+							if (err._tag === "ChordUnavailableError") {
+								Queue.offerUnsafe(queue, { _tag: "Revoked", error: err });
+							} else {
+								Queue.failCauseUnsafe(queue, Cause.fail(err));
+							}
+						} else {
+							Queue.endUnsafe(queue);
 						}
 					});
 					h.start(async () => {
@@ -530,10 +557,16 @@ export function callHold<C extends Contract, M extends MethodNameOf<C>, Res = un
 			return yield* Effect.callback<Res, ChordErrorValue>((resume) => {
 				const ac = new AbortController();
 				const callCtx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
-				const call =
-					args === undefined
-						? (fn as (ctx: Context) => Promise<Res>)(callCtx)
-						: (fn as (a: unknown, ctx: Context) => Promise<Res>)(args, callCtx);
+				let call: Promise<Res>;
+				try {
+					call =
+						args === undefined
+							? (fn as (ctx: Context) => Promise<Res>)(callCtx)
+							: (fn as (a: unknown, ctx: Context) => Promise<Res>)(args, callCtx);
+				} catch (err) {
+					if (!ac.signal.aborted) resume(Effect.fail(toChordError(err)));
+					return Effect.void;
+				}
 				void Promise.resolve(call).then(
 					(value) => resume(Effect.succeed(value)),
 					(err) => {
@@ -632,10 +665,13 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 								if (end.kind === "failed") {
 									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
 								} else if (ref.state.value.kind === "live") {
-									// Member subscription ended while ref stayed live (e.g. tick revoked)
+									// Member subscription ended while ref stayed live: re-attach if still granted
+									// (e.g. host object rebuild), or fail unavailable if the tick was revoked.
 									const stillGranted =
 										(ref as unknown as Readonly<Record<string, unknown>>)[eventName] !== undefined;
-									if (!stillGranted) {
+									if (stillGranted) {
+										attach();
+									} else {
 										Queue.failCauseUnsafe(
 											queue,
 											Cause.fail(
@@ -676,7 +712,11 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 						break;
 					case "ended":
 						stopSub();
-						Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.error)));
+						if (isChordError(state.error, "released") || isChordError(state.error, "aborted")) {
+							Queue.endUnsafe(queue);
+						} else {
+							Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.error)));
+						}
 						break;
 				}
 			};
@@ -691,6 +731,19 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 					}
 					stateHandle = h;
 					handleState(h.value);
+					void h.closed.then((end) => {
+						if (ac.signal.aborted) return;
+						stopSub();
+						if (end.kind === "failed") {
+							if (isChordError(end.error, "released") || isChordError(end.error, "aborted")) {
+								Queue.endUnsafe(queue);
+							} else {
+								Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+							}
+						} else {
+							Queue.endUnsafe(queue);
+						}
+					});
 					h.start(async (call) => {
 						if (ac.signal.aborted) return;
 						if (call.kind === "value") {

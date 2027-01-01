@@ -1,6 +1,8 @@
 // Minimal, domain-independent Effect <-> Pi Roam server bridge.
 
 import {
+	BACKGROUND_CONTEXT,
+	ChordError,
 	type Context,
 	contribute,
 	type FacetHost,
@@ -50,7 +52,10 @@ export function effectRuntime<R>(
 
 	const get = (): ManagedRuntime.ManagedRuntime<R, never> => {
 		if (current === undefined) {
-			throw new Error(`effectRuntime("${name}"): runtime is not open`);
+			throw new ChordError({
+				code: "not_ready",
+				message: `effectRuntime("${name}"): runtime is not open`,
+			});
 		}
 		return current;
 	};
@@ -79,10 +84,11 @@ export function effectJob<A, R, S, Env = never>(
 					finish: (outcome: Outcome<A, R, S>, tx: Tx) => {
 						const out = spec.finish!(outcome, tx);
 						if (Effect.isEffect(out)) {
-							const rt = runtime?.get();
-							return rt !== undefined
-								? rt.runPromise(out as Effect.Effect<void, unknown, Env>)
-								: Effect.runPromise(out as Effect.Effect<void, unknown, never>);
+							return runChordEffect(
+								BACKGROUND_CONTEXT,
+								out as Effect.Effect<void, unknown, Env | CurrentChordCtx>,
+								runtime?.get(),
+							);
 						}
 						return out;
 					},

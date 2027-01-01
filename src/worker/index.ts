@@ -2,14 +2,17 @@
 
 import {
 	type AnyKind,
+	type ChordError,
 	type Context,
 	type Contract,
 	type Ctx,
 	type FacetSelf,
 	type IdOf,
+	isChordError,
 	type JsonValue,
 	type ParamsOf,
 	type PiRoamPrincipal,
+	PluginError,
 	type Reference,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
@@ -39,7 +42,7 @@ const KEBAB_CASE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 export interface PiWorkerService {
 	readonly ctx: Context;
 	readonly api: ToolExecutionApi<JsonValue, JsonValue>;
-	readonly chord: <A>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>) => Effect.Effect<A, Error>;
+	readonly chord: <A>(fn: (ctx: Ctx<PiRoamPrincipal>) => Promise<A>) => Effect.Effect<A, Error | ChordError | PluginError>;
 	readonly hold: <C extends Contract>(Type: C, params: ParamsOf<C>) => Reference<C>;
 }
 
@@ -87,7 +90,10 @@ export function defineEffectTool<
 				chord: (fn) =>
 					Effect.tryPromise({
 						try: () => chord(fn, context),
-						catch: (err) => (err instanceof Error ? err : new Error(formatChordError(err))),
+						catch: (err) =>
+							isChordError(err) || err instanceof PluginError || err instanceof Error
+								? err
+								: new Error(formatChordError(err)),
 					}),
 				hold: (Type, params) => hold(Type, params, context),
 			};
@@ -104,6 +110,9 @@ export function defineEffectTool<
 				);
 				return answered(value as JsonValue);
 			} catch (err) {
+				// Pi Roam harness convention: rethrow aborts so the runtime recognizes cancellation
+				// instead of presenting an aborted run as a recoverable tool error.
+				if (context.abortSignal?.aborted === true) throw err;
 				return {
 					isError: true as const,
 					output: [{ type: "text" as const, text: formatChordError(err) }],
@@ -123,7 +132,7 @@ export function withWorkerThing<K extends AnyKind, A>(
 	objects: SessionObjects,
 	target: { readonly thing?: IdOf<K> | undefined; readonly workspace?: WorkspaceId | undefined },
 	fn: (ref: Reference<K["contract"]>, ctx: Ctx<PiRoamPrincipal>) => Promise<A>,
-): Effect.Effect<A, Error, PiWorker> {
+): Effect.Effect<A, Error | ChordError | PluginError, PiWorker> {
 	return Effect.gen(function* () {
 		const worker = yield* PiWorker;
 		return yield* worker.chord(async (ctx) => {

@@ -133,12 +133,23 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 				);
 			}
 
-			// 5. No bare empty `catch {}` blocks silently swallowing errors in `src/` or `plugins/`.
+			// 5. No silent error swallowing (`catch {}`, `.catch(() => {})`, `.catch(() => undefined)`,
+			//    `Effect.catchCause(() => Effect.void)`) in `src/` or `plugins/`.
 			if (f.startsWith("src/") || f.startsWith("plugins/")) {
 				assert.equal(
 					/catch\s*\{\s*\}/.test(codeOnly),
 					false,
-					`${f}: bare empty catch {} block hides runtime failures; handle or reportWarning`,
+					`${f}: bare empty catch {} block hides runtime failures; handle or reportError/reportWarning`,
+				);
+				assert.equal(
+					/\.catch\s*\(\s*\(\s*\)\s*=>\s*(?:\{\s*\}|undefined)\s*\)/.test(codeOnly),
+					false,
+					`${f}: silent .catch(() => {} / undefined) hides failures; check isExpectedTeardownError and report unexpected errors`,
+				);
+				assert.equal(
+					/Effect\.catchCause\s*\(\s*\(\s*\)\s*=>\s*Effect\.void\s*\)/.test(codeOnly),
+					false,
+					`${f}: silent Effect.catchCause(() => Effect.void) swallows errors and defects; inspect Cause and report unexpected failures`,
 				);
 			}
 		}

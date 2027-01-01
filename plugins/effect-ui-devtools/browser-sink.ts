@@ -11,6 +11,7 @@ import {
 	type JsonValue,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
+	reportError,
 	reportWarning,
 	type ThingId,
 	ThingsList,
@@ -18,14 +19,23 @@ import {
 	Workspace,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
-import { callHold, PiHost, subscribeEvent, watchHold } from "../../src/chord/index.ts";
+import {
+	callHold,
+	isChordUnavailableError,
+	isExpectedTeardownError,
+	PiHost,
+	subscribeEvent,
+	watchHold,
+} from "../../src/chord/index.ts";
 import type { EffectUiDebugSink, IslandDebugChannel } from "../../src/web/host-tier.ts";
 import {
 	DEFAULT_INSPECTOR_CONFIG,
@@ -95,28 +105,41 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	let disposed = false;
 	let webMcpRegistered = false;
 	let warnedAttachFailure = false;
+	const warnedMethods = new Set<string>();
+	const warnedStreams = new Set<string>();
 	const stops: Array<() => void> = [];
 	const activeFibers = new Set<Fiber.Fiber<unknown, unknown>>();
 
 	const runInspectorCall = (
 		method: "ingestWireBatch" | "reportSessionMeta" | "replyControlResult",
 		payload: unknown,
-	): Promise<unknown> => {
+	): Promise<{ readonly ok: boolean }> => {
 		const params = inspectorParams;
-		if (params === undefined) return Promise.resolve(undefined);
+		if (params === undefined) return Promise.resolve({ ok: false });
 		return Effect.runPromise(
 			callHold(EffectUiInspector.contract, params, method, payload).pipe(
 				Effect.provideService(PiHost, host),
 			),
-		).catch((err) => {
-			if (!disposed) {
-				reportWarning(
-					`effect-ui-devtools: ${method} failed (${err instanceof Error ? err.message : String(err)})`,
-					BACKGROUND_CONTEXT,
-				);
-			}
-			return undefined;
-		});
+		).then(
+			() => {
+				warnedMethods.delete(method);
+				return { ok: true };
+			},
+			(err) => {
+				if (disposed || isExpectedTeardownError(err, ac.signal)) return { ok: false };
+				if (isChordUnavailableError(err)) {
+					connected = false;
+				}
+				if (!warnedMethods.has(method)) {
+					warnedMethods.add(method);
+					reportWarning(
+						`effect-ui-devtools: ${method} failed (${err instanceof Error ? err.message : String(err)})`,
+						BACKGROUND_CONTEXT,
+					);
+				}
+				return { ok: false };
+			},
+		);
 	};
 
 	const stateAtSeqFor =
@@ -146,6 +169,13 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			session: st.sessionId,
 			app: st.app,
 			batch: batch as unknown as JsonValue[],
+		}).then((res) => {
+			if (!res.ok && !disposed && !st.disposed && config.recordingEnabled) {
+				// Re-queue failed frames at the front (capped to MAX_BUFFER) so transient drops do not lose them.
+				const combined = [...batch, ...st.pendingWire];
+				const keep = combined.length > MAX_BUFFER ? combined.slice(combined.length - MAX_BUFFER) : combined;
+				st.pendingWire.splice(0, st.pendingWire.length, ...keep);
+			}
 		});
 	};
 
@@ -242,7 +272,11 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			});
 		}
 		st.controllables.clear();
-		void Effect.runPromise(Scope.close(st.scope, Exit.void)).catch(() => {});
+		void Effect.runPromise(Scope.close(st.scope, Exit.void)).catch((err) => {
+			if (!isExpectedTeardownError(err, ac.signal)) {
+				reportError(`effect-ui-devtools: island "${st.sessionId}" scope close failed`, err, BACKGROUND_CONTEXT);
+			}
+		});
 	};
 
 	let fallbackState: IslandSessionState | undefined;
@@ -334,7 +368,14 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					return;
 				}
 				await reply(true, { dispatched });
+				return;
 			}
+
+			await reply(
+				false,
+				undefined,
+				`Unsupported control request kind "${String((req as { readonly kind?: unknown }).kind)}"`,
+			);
 		} catch (err) {
 			await reply(false, undefined, err instanceof Error ? err.message : String(err));
 		}
@@ -444,7 +485,12 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	};
 	registerWebMcp();
 
-	const forkStream = <A, E>(stream: Stream.Stream<A, E, PiHost>, onItem: (item: A) => Promise<void> | void) => {
+	const forkStream = <A, E>(
+		label: string,
+		stream: Stream.Stream<A, E, PiHost>,
+		onItem: (item: A) => Promise<void> | void,
+		onTerminated?: () => void,
+	) => {
 		const fiber = Effect.runFork(
 			stream.pipe(
 				Stream.runForEach((item) =>
@@ -452,7 +498,32 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 						if (!disposed) await onItem(item);
 					}),
 				),
-				Effect.catchCause(() => Effect.void),
+				Effect.catchCause((cause) =>
+					Effect.sync(() => {
+						onTerminated?.();
+						if (disposed || ac.signal.aborted || Cause.hasInterruptsOnly(cause)) return;
+						const errOpt = Cause.findErrorOption(cause);
+						if (Option.isSome(errOpt)) {
+							const err = errOpt.value;
+							if (isExpectedTeardownError(err, ac.signal)) return;
+							if (isChordUnavailableError(err)) {
+								if (!warnedStreams.has(label)) {
+									warnedStreams.add(label);
+									reportWarning(
+										`effect-ui-devtools: ${label} stream unavailable (${err.message})`,
+										BACKGROUND_CONTEXT,
+									);
+								}
+								return;
+							}
+						}
+						reportError(
+							`effect-ui-devtools: ${label} stream failed`,
+							Cause.squash(cause),
+							BACKGROUND_CONTEXT,
+						);
+					}),
+				),
 				Effect.provideService(PiHost, host),
 			),
 		);
@@ -494,20 +565,26 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 				// 1. Live `config` stream via `watchHold` (owns reconnects, revocation, and RemoteObject sharing).
 				forkStream(
+					"config",
 					watchHold(EffectUiInspector.contract, params, { read: ["config"] }),
 					(snap) => {
 						const wasConnected = connected;
 						connected = true;
+						warnedStreams.delete("config");
 						config = snap.data.config;
 						if (!wasConnected) {
 							for (const st of islandSessions.values()) reportMeta(st, true);
 						}
 						flushAll();
 					},
+					() => {
+						connected = false;
+					},
 				);
 
 				// 2. Resilient control event stream via `subscribeEvent` (auto-resubscribes on reconnect).
 				forkStream(
+					"controlRequested",
 					subscribeEvent(EffectUiInspector.contract, params, "controlRequested"),
 					(req) => handleControl(req),
 				);
@@ -520,7 +597,17 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			} else {
 				stops.push(() => void listHandle.stop());
 				listHandle.start(async (call) => {
-					if (disposed || call.kind !== "value") return;
+					if (disposed) return;
+					if (call.kind === "failed") {
+						if (!isExpectedTeardownError(call.error, ac.signal) && !warnedAttachFailure) {
+							warnedAttachFailure = true;
+							reportWarning(
+								`effect-ui-devtools: ThingsList watch failed (${call.error instanceof Error ? call.error.message : String(call.error)})`,
+								BACKGROUND_CONTEXT,
+							);
+						}
+						return;
+					}
 					const id = findInspectorId(call.value.rows);
 					if (id !== undefined) {
 						void listHandle.stop();
@@ -529,7 +616,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				});
 			}
 		} catch (err) {
-			if (!disposed && !ac.signal.aborted && !warnedAttachFailure) {
+			if (!disposed && !isExpectedTeardownError(err, ac.signal) && !warnedAttachFailure) {
 				warnedAttachFailure = true;
 				reportWarning(
 					`effect-ui-devtools: could not attach to EffectUiInspector (${err instanceof Error ? err.message : String(err)})`,
@@ -560,10 +647,28 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			ac.abort();
 			const fibers = [...activeFibers];
 			activeFibers.clear();
-			await Promise.all(fibers.map((f) => Effect.runPromise(Fiber.interrupt(f)).catch(() => {})));
-			for (const stop of stops) stop();
-			stops.length = 0;
-			await Effect.runPromise(Scope.close(sinkScope, Exit.void)).catch(() => {});
+			await Promise.all(
+				fibers.map((f) =>
+					Effect.runPromise(Fiber.interrupt(f)).catch((err) => {
+						if (!isExpectedTeardownError(err, ac.signal)) {
+							reportError("effect-ui-devtools: fiber interrupt failed", err, BACKGROUND_CONTEXT);
+						}
+					}),
+				),
+			);
+			const stopList = stops.splice(0, stops.length);
+			for (const stop of stopList) {
+				try {
+					stop();
+				} catch (err) {
+					reportError("effect-ui-devtools: dispose stop callback failed", err, BACKGROUND_CONTEXT);
+				}
+			}
+			await Effect.runPromise(Scope.close(sinkScope, Exit.void)).catch((err) => {
+				if (!isExpectedTeardownError(err, ac.signal)) {
+					reportError("effect-ui-devtools: sink Scope.close failed", err, BACKGROUND_CONTEXT);
+				}
+			});
 		},
 	};
 }

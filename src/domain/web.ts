@@ -119,11 +119,12 @@ export interface DomainThingWebClient<
 		>;
 	};
 	readonly subscriptions: {
-		readonly [E in keyof Events & string]: <Msg>(args: {
+		readonly [E in keyof Events & string]: <Msg, ErrMsg = Msg>(args: {
 			readonly workspace: WorkspaceId;
 			readonly thing: ThingId;
 			readonly onEvent: (payload: Events[E]["Type"]) => Msg;
-		}) => Subscription.Subscription<Msg, PiHost>;
+			readonly onError?: ((error: ChordErrorValue) => ErrMsg) | undefined;
+		}) => Subscription.Subscription<Msg | ErrMsg, PiHost>;
 	};
 	readonly layer: Layer.Layer<any, never, PiHost>;
 }
@@ -269,10 +270,11 @@ export function domainThingWeb<
 	// 3. Subscriptions: declared Chord push events.
 	const subscriptions: Record<string, any> = {};
 	for (const evKey of Object.keys(events)) {
-		subscriptions[evKey] = <Msg>(args: {
+		subscriptions[evKey] = <Msg, ErrMsg = Msg>(args: {
 			readonly workspace: WorkspaceId;
 			readonly thing: ThingId;
 			readonly onEvent: (payload: unknown) => Msg;
+			readonly onError?: ((error: ChordErrorValue) => ErrMsg) | undefined;
 		}) =>
 			chordEventSubscription({
 				name: `${name}/event/${evKey}`,
@@ -281,6 +283,7 @@ export function domainThingWeb<
 				params: { workspace: args.workspace, thing: args.thing },
 				event: evKey as never,
 				onEvent: args.onEvent,
+				onError: args.onError,
 			});
 	}
 

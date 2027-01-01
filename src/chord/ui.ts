@@ -1,7 +1,14 @@
 // Idiomatic Effect UI (`Query.StreamService`, `Command.Service`, `Subscription`)
 // factories over Chord — modeled directly on `effect/ui/UiRpc`.
 
-import type { Contract, FollowedName, ParamsOf } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	type Contract,
+	type FollowedName,
+	type ParamsOf,
+	reportError,
+} from "@earendil-works/pi-roam/v1";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Schema from "effect/Schema";
@@ -20,7 +27,13 @@ import {
 	subscribeEvent,
 	watchHold,
 } from "./bridge.ts";
-import { ChordFailedError, ChordUnavailableError } from "./errors.ts";
+import {
+	type ChordErrorValue,
+	ChordFailedError,
+	ChordUnavailableError,
+	formatChordError,
+	isChordUnavailableError,
+} from "./errors.ts";
 
 /** Union schema for Chord query & command failures. */
 export const ChordErrorSchema = Schema.Union([ChordUnavailableError, ChordFailedError]);
@@ -48,11 +61,18 @@ export function matchChordQuery<A, E, Out1, Out2 = Out1, Out3 = Out1, Out4 = Out
 		const first = cause.reasons[0];
 		if (first !== undefined && first._tag === "Fail") {
 			const err = first.error;
-			if (err instanceof ChordUnavailableError) return handlers.unavailable(err);
+			if (isChordUnavailableError(err)) return handlers.unavailable(err);
 			return handlers.failed(err as E);
 		}
+		if (first !== undefined && first._tag === "Die") {
+			return handlers.failed(
+				new ChordFailedError({ message: formatChordError(first.defect) }) as unknown as E,
+			);
+		}
 	}
-	return handlers.failed(new ChordFailedError({ message: "Query failed" }) as unknown as E);
+	return handlers.failed(
+		new ChordFailedError({ message: formatChordError(Cause.squash(cause)) }) as unknown as E,
+	);
 }
 
 /**
@@ -157,11 +177,15 @@ export function makeChordCommand<
 
 /**
  * Creates a keyed Effect UI `Subscription` backed by a Chord `EventMember`.
+ * Pass `onError` to project subscription failures into component messages;
+ * otherwise unexpected `ChordFailedError` failures are reported via `reportError`
+ * while `ChordUnavailableError` ends quietly alongside the view's query state.
  */
 export function chordEventSubscription<
 	C extends Contract,
 	E extends EventNameOf<C>,
 	Msg,
+	ErrMsg = Msg,
 >(options: {
 	readonly name: string;
 	readonly deps: Subscription.Deps;
@@ -169,11 +193,18 @@ export function chordEventSubscription<
 	readonly params: ParamsOf<C>;
 	readonly event: E;
 	readonly onEvent: (payload: EventPayloadOf<C, E>) => Msg;
-}): Subscription.Subscription<Msg, PiHost> {
+	readonly onError?: ((error: ChordErrorValue) => ErrMsg) | undefined;
+}): Subscription.Subscription<Msg | ErrMsg, PiHost> {
 	return Subscription.make(options.name, options.deps, () =>
 		subscribeEvent(options.contract, options.params, options.event).pipe(
-			Stream.map(options.onEvent),
-			Stream.catch(() => Stream.empty),
+			Stream.map((payload): Msg | ErrMsg => options.onEvent(payload)),
+			Stream.catch((err) => {
+				if (options.onError !== undefined) return Stream.succeed<Msg | ErrMsg>(options.onError(err));
+				if (!isChordUnavailableError(err)) {
+					reportError(`effect-ui: subscription "${options.name}" failed`, err, BACKGROUND_CONTEXT);
+				}
+				return Stream.empty;
+			}),
 		),
 	);
 }

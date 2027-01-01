@@ -30,6 +30,7 @@ import {
 	EffectUiInspector,
 	InspectorConfigPatchSchema,
 	InspectorConfigSchema,
+	InspectorControlResultSchema,
 	InspectorView,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -65,7 +66,7 @@ const ShowEntryCmd = makeChordCommand("igouss.effect-ui-devtools/showEntry", {
 	},
 	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
 	payload: ({ session, seq }) => ({ kind: "show-entry" as const, session, seq }),
-	success: PiJsonValueSchema,
+	success: InspectorControlResultSchema,
 });
 
 const ResumeInspector = makeChordCommand("igouss.effect-ui-devtools/resume", {
@@ -78,7 +79,7 @@ const ResumeInspector = makeChordCommand("igouss.effect-ui-devtools/resume", {
 	},
 	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
 	payload: ({ session }) => ({ kind: "resume" as const, ...(session !== undefined ? { session } : {}) }),
-	success: PiJsonValueSchema,
+	success: InspectorControlResultSchema,
 });
 
 const ClearSessionCmd = makeChordCommand("igouss.effect-ui-devtools/clearSession", {
@@ -333,7 +334,10 @@ const InspectorScreen = Html.component({
 						seq,
 					}).pipe(
 						Command.match({
-							onSuccess: () => ScreenMessage.Done(),
+							onSuccess: (reply) =>
+								reply.ok
+									? ScreenMessage.Done()
+									: ScreenMessage.Failed({ message: reply.error ?? "Time-travel request failed." }),
 							onFailure: (err) => ScreenMessage.Failed({ message: err.message }),
 						}),
 					),
@@ -346,7 +350,10 @@ const InspectorScreen = Html.component({
 						...(session !== undefined ? { session } : {}),
 					}).pipe(
 						Command.match({
-							onSuccess: () => ScreenMessage.Done(),
+							onSuccess: (reply) =>
+								reply.ok
+									? ScreenMessage.Done()
+									: ScreenMessage.Failed({ message: reply.error ?? "Resume request failed." }),
 							onFailure: (err) => ScreenMessage.Failed({ message: err.message }),
 						}),
 					),
