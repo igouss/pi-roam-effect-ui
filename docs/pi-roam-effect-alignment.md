@@ -139,6 +139,8 @@ Source: `@effect/ui-devtools/dist/Inspector.d.ts`, `effect/dist/ui/MessageLog.d.
 - **`MessageLog.makeEncoded(onBatch)`** already queues entries off the update path, encodes Wire frames asynchronously, and applies `Schema.Redacted` placeholders.
 - **Time travel & dispatch**: Capture raw `{ model, props }` from `Mounted`/`Update` entries alongside `makeEncoded`, register mounted roots with `BrowserHost.Controllables`, and execute `root.pause(stateAtSeq)` / `root.resume` / `root.instance(id).dispatch(msg)` pushed via Chord `events.controlRequested`.
 - **Self-recording isolation**: Mount DevTools UI islands with `inspect: false` → provides `MessageLog.noop` + `NOOP_CONTROLLABLES` on `BrowserHost.mountEffect`.
+- **Critical `effect@4.2.3` `sideEffects` tree-shaking trap**: `effect/package.json` omits `./dist/ui/MessageLog.js` from `"sideEffects"`, even though line 61 executes top-level `messageLog.load(Recorder.make)`. If a consumer web bundle only references the re-exported `MessageLog.MessageLog` / `MessageLog.noop`, esbuild tree-shakes `MessageLog.js` out and leaves `messageLog.recorder === undefined` (silently disabling DevTools recording in production!). `EffectIsland` invokes `MessageLog.makeMemory({ size: 1 })` once (`ensureMessageLogRecorder()`) so esbuild retains `MessageLog.js` in every consumer web bundle.
+- **Island unmount ordering**: Always `Scope.close(islandScope, Exit.void)` *before* disposing the per-island debug channel (`islandDebug.dispose()`), and never fall back to a shared sink after `islandDisposed = true`—otherwise `MountEnded`/`Unmounted` entries leak into a phantom fallback session.
 
 ---
 

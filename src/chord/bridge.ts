@@ -207,12 +207,25 @@ type WatchEvent<S> =
 	| { readonly _tag: "Reconnecting" }
 	| { readonly _tag: "Revoked"; readonly error: ChordUnavailableError };
 
-function buildCanMap(contract: Contract, granted: ReadonlySet<string> | undefined): Record<string, boolean> {
+/**
+ * Array-rejecting `Object.keys`: the `{ readonly length?: never }` constraint
+ * makes passing an array (such as `ticksOf(contract)`) a compile-time error.
+ */
+export function recordKeys<T extends Record<string, unknown> & { readonly length?: never }>(
+	obj: T,
+): Array<keyof T & string> {
+	return Object.keys(obj) as Array<keyof T & string>;
+}
+
+function buildCanMap<C extends Contract>(
+	contract: C,
+	granted: ReadonlySet<string> | undefined,
+): { readonly [T in TickName<C>]: boolean } {
 	const out: Record<string, boolean> = {};
 	for (const info of ticksOf(contract)) {
 		out[info.name] = granted?.has(info.name) === true;
 	}
-	return out;
+	return out as { readonly [T in TickName<C>]: boolean };
 }
 
 /**
@@ -378,10 +391,10 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				wasLive = true;
 				lastGranted = granted;
 				lastValues = values;
-				const snapshot = {
-					data,
+				const snapshot: ChordSnapshot<C, R> = {
+					data: data as ChordSnapshot<C, R>["data"],
 					can: buildCanMap(contract, granted),
-				} as unknown as ChordSnapshot<C, R>;
+				};
 				Queue.offerUnsafe(queue, { _tag: "Value", value: snapshot });
 			};
 

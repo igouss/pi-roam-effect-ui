@@ -432,4 +432,186 @@ describe("Real 3-Tier E2E — React 19 StrictMode + SQLite + Portals + DevTools"
 			hereRef.release();
 		}
 	});
+
+	it("fails closed for a Viewer principal (can.edit === false, can.control === false)", async (t) => {
+		const dom = new JSDOM("<!doctype html><html><body><div id='viewer-app'></div></body></html>", {
+			url: "http://localhost/",
+		});
+		const savedKeys = [
+			"window",
+			"document",
+			"HTMLElement",
+			"SVGElement",
+			"Element",
+			"Node",
+			"MutationObserver",
+			"CustomEvent",
+			"Event",
+			"IS_REACT_ACT_ENVIRONMENT",
+			"requestAnimationFrame",
+			"cancelAnimationFrame",
+		] as const;
+		const saved = new Map<string, PropertyDescriptor | undefined>();
+		for (const k of savedKeys) saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+		Object.assign(globalThis, {
+			window: dom.window,
+			document: dom.window.document,
+			HTMLElement: dom.window.HTMLElement,
+			SVGElement: dom.window.SVGElement,
+			Element: dom.window.Element,
+			Node: dom.window.Node,
+			MutationObserver: dom.window.MutationObserver,
+			CustomEvent: dom.window.CustomEvent,
+			Event: dom.window.Event,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+			cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+		});
+
+		const { act, createElement, StrictMode } = await import("react");
+		const { createRoot } = await import("react-dom/client");
+		const { HostProvider } = await import("@earendil-works/chord/react");
+		const {
+			BACKGROUND_CONTEXT,
+			createHost,
+			defineFacet,
+			memoryLinkPair,
+			themesFacet,
+			translationsFacet,
+		} = await import("@earendil-works/pi-roam/v1");
+		const { kindServer } = await import("@earendil-works/pi-roam/v1/testing");
+		const { CommandScope, useRegistry } = await import("@earendil-works/pi-roam/v1/web");
+		const { ThingPages } = await import("@earendil-works/pi-roam/v1/web/kit");
+		const { servePageRegistries } = await import(
+			"../node_modules/@earendil-works/pi-roam/dist/src/things/page-registries.js"
+		);
+		const { SmokeDoc, SmokeDocView } = await import("../examples/smoke-consumer/contract.ts");
+		const { default: smokeServer } = await import("../examples/smoke-consumer/server.ts");
+		const { default: smokeWebFacet } = await import("../examples/smoke-consumer/web.ts");
+		const { default: effectUiWeb } = await import("../plugins/effect-ui/web.ts");
+		const { EffectUiInspector, InspectorView } = await import("../plugins/effect-ui-devtools/contract.ts");
+		const { default: devtoolsServer } = await import("../plugins/effect-ui-devtools/server.ts");
+		const { default: devtoolsWeb } = await import("../plugins/effect-ui-devtools/web.ts");
+
+		const n = await kindServer(
+			{ name: "igouss.smoke-consumer", root: ".", server: smokeServer },
+			SmokeDoc,
+			BACKGROUND_CONTEXT,
+			[{ name: "igouss.effect-ui-devtools", facet: devtoolsServer }],
+		);
+		const session = "01a2ca69-c182-70d2-a0ac-86c2d27d8b33" as SessionId;
+		const ws = await n.workspace(session);
+		const docId = await n.thingIn(ws, "Viewer Doc", { title: "Read Only Doc", notes: "Visible to viewer" });
+		const inspectorId = await n.things.make(
+			{
+				kind: EffectUiInspector.name,
+				name: "Effect UI Inspector",
+				workspace: n.pi,
+				input: {},
+				by: { kind: "plugin", plugin: "igouss.effect-ui-devtools" as never },
+			},
+			BACKGROUND_CONTEXT,
+		);
+		// Grant `sam` viewer-only on both `docId` and `n.pi` (cannot edit SmokeDoc, cannot control Inspector).
+		const sam = await n.person("Sam", ws);
+		await n.role(ws, docId, { kind: "person", person: sam.person }, "viewer");
+		await n.role(n.pi, n.pi, { kind: "person", person: sam.person }, "viewer");
+
+		const pageHost = createHost<PiRoamPrincipal>({
+			principal: { kind: "person", person: sam.person, name: "Sam" },
+			onError: () => {},
+		});
+		const container = dom.window.document.getElementById("viewer-app")!;
+		const root = createRoot(container);
+		t.after(async () => {
+			try {
+				await act(async () => {
+					root.unmount();
+				});
+			} finally {
+				try {
+					await pageHost.close(BACKGROUND_CONTEXT);
+				} finally {
+					try {
+						await n.close();
+					} finally {
+						for (const [k, desc] of saved.entries()) {
+							if (desc === undefined) delete (globalThis as Record<string, unknown>)[k];
+							else Object.defineProperty(globalThis, k, desc);
+						}
+						dom.window.close();
+					}
+				}
+			}
+		});
+
+		const [up, down] = memoryLinkPair();
+		pageHost.connect(up, { principal: { kind: "server" }, trusted: true }, BACKGROUND_CONTEXT);
+		n.host.accept(down, { principal: sam, trusted: true }, BACKGROUND_CONTEXT);
+
+		const loadRep = await pageHost.load(
+			[
+				{ name: "pi.translations", facet: translationsFacet() },
+				{ name: "pi.themes", facet: themesFacet() },
+				{ name: "pi.base", facet: defineFacet(servePageRegistries) },
+				{ name: "igouss.effect-ui", facet: effectUiWeb },
+				{ name: "igouss.effect-ui-devtools", facet: devtoolsWeb },
+				{ name: "igouss.smoke-consumer", facet: smokeWebFacet },
+			],
+			BACKGROUND_CONTEXT,
+		);
+		assert.deepEqual(loadRep.failed, []);
+
+		function ViewerApp() {
+			const pages = useRegistry(ThingPages);
+			const smokeEntry = pages?.get(SmokeDoc.name)?.value;
+			const inspEntry = pages?.get(EffectUiInspector.name)?.value;
+			const ScreenComp = smokeEntry?.views.find((v) => v.id === SmokeDocView)?.component;
+			const SettingsComp = smokeEntry?.settings;
+			const InspComp = inspEntry?.views.find((v) => v.id === InspectorView)?.component;
+			return createElement(
+				"div",
+				null,
+				ScreenComp ? createElement(ScreenComp as any, { workspace: ws, thing: docId }) : null,
+				SettingsComp ? createElement(SettingsComp as any, { workspace: ws, thing: docId, readOnly: false }) : null,
+				InspComp ? createElement(InspComp as any, { workspace: n.pi, thing: inspectorId }) : null,
+			);
+		}
+
+		await act(async () => {
+			root.render(
+				createElement(
+					StrictMode,
+					null,
+					createElement(
+						HostProvider as any,
+						{ host: pageHost },
+						createElement(CommandScope as any, null, createElement(ViewerApp)),
+					),
+				),
+			);
+		});
+
+		await waitForText(
+			act,
+			container,
+			(txt) => txt.includes("Read Only Doc") && txt.includes("Streaming: OFF"),
+			"Viewer renders readable data",
+		);
+
+		// SmokeDoc edit controls must be disabled (`can.edit === false`), even though `readOnly: false` prop was passed.
+		const disableBtn = [...container.querySelectorAll("button")].find(
+			(b) => b.textContent === "Disable",
+		) as HTMLButtonElement | undefined;
+		assert.ok(disableBtn !== undefined, "Disable button should render");
+		assert.equal(disableBtn.disabled, true, "Disable button must be disabled for a Viewer");
+
+		const titleInput = container.querySelector(`#smoke-title-${docId}`) as HTMLInputElement | null;
+		assert.ok(titleInput !== null && titleInput.disabled === true, "Title input must be disabled for a Viewer");
+
+		// EffectUiInspector must NOT render clickable control buttons (`can.control === false`).
+		const allButtonTexts = [...container.querySelectorAll("button")].map((b) => b.textContent ?? "");
+		assert.equal(allButtonTexts.includes("Enable Streaming"), false, "Viewer must not get Enable Streaming button");
+		assert.equal(allButtonTexts.includes("Dispatch: Off"), false, "Viewer must not get Dispatch toggle button");
+	});
 });

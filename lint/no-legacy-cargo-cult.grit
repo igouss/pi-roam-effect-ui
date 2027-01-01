@@ -9,5 +9,14 @@ or {
 	},
 	`new MessageChannel($...)` as $match where {
 		register_diagnostic(span=$match, message="Avoid raw MessageChannel in facets/runtime code (leaks ref'd MessagePort handles in Node.js).", severity="error")
+	},
+	`Object.keys(ticksOf($...))` as $match where {
+		register_diagnostic(span=$match, message="ticksOf(contract) returns TickInfo[], not a record; iterate info.name directly.", severity="error")
+	},
+	`$obj.can.$tick !== false` as $match where {
+		register_diagnostic(span=$match, message="Fail-open capability check (.can.<tick> !== false) is forbidden; check === true instead.", severity="error")
+	},
+	`$obj.can.$tick === false` as $match where {
+		register_diagnostic(span=$match, message="Negative capability check (.can.<tick> === false) can misclassify missing ticks as allowed; check !== true instead.", severity="error")
 	}
 }

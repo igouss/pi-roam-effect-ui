@@ -114,7 +114,7 @@ export function defineDomainThing<
 >(
 	plug: Plugin<P>,
 	config: DefineDomainThingConfig<Agg, Views, Input, Ticks, Events, IdField>,
-): DomainThing<ThingKind<Contract, Input["Type"], unknown>, Agg, Views, Input, Events, IdField> {
+): DomainThing<ThingKind<Contract, Input["Type"], unknown>, Agg, Views, Input, Events, IdField, keyof Ticks & string> {
 	const tickNames = Object.keys(config.ticks);
 	if (tickNames.length === 0) {
 		throw new Error(`defineDomainThing("${config.name}"): at least one tick is required`);
@@ -235,7 +235,7 @@ export function defineDomainThing<
 			: {}),
 	});
 
-	const domain: DomainThingMeta<Agg, Views, Input, Events, IdField> = {
+	const domain: DomainThingMeta<Agg, Views, Input, Events, IdField, keyof Ticks & string> = {
 		name: config.name,
 		aggregate: config.aggregate,
 		idField: config.idField,
@@ -246,6 +246,7 @@ export function defineDomainThing<
 		viewMeta,
 		events: eventsRecord,
 		eventTick,
+		tickNames: tickNames as Array<keyof Ticks & string>,
 		storeVersion,
 		migrateStore: config.migrateStore,
 		storeValue,
@@ -258,6 +259,7 @@ export function defineDomainThing<
 		Views,
 		Input,
 		Events,
-		IdField
+		IdField,
+		keyof Ticks & string
 	>;
 }

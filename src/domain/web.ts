@@ -45,9 +45,9 @@ export interface DomainThingWebOptions {
 }
 
 /** Snapshot returned by each `domainThingWeb(Thing).queries.<view>` stream. */
-export interface DomainViewSnapshot<V> {
+export interface DomainViewSnapshot<V, Ticks extends string = string> {
 	readonly data: V;
-	readonly can: Readonly<Record<string, boolean>>;
+	readonly can: Readonly<Record<Ticks, boolean>>;
 }
 
 type ViewStateOfClass<V> = V extends { readonly "~state": infer St }
@@ -83,11 +83,11 @@ type DomainQueryArgsSchema = Schema.Struct<{
 	readonly thing: typeof PiThingIdSchema;
 }>;
 
-export type DomainViewQuery<V> = Query.StreamService<
+export type DomainViewQuery<V, Ticks extends string = string> = Query.StreamService<
 	any,
 	string,
 	DomainQueryArgsSchema,
-	Schema.Codec<DomainViewSnapshot<V>>,
+	Schema.Codec<DomainViewSnapshot<V, Ticks>>,
 	typeof ChordErrorSchema
 >;
 
@@ -106,9 +106,10 @@ export interface DomainThingWebClient<
 	Views extends Readonly<Record<string, DomainViewClass>>,
 	Events extends Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
+	Ticks extends string = string,
 > {
 	readonly queries: {
-		readonly [K in keyof Views]: DomainViewQuery<ViewStateOfClass<Views[K]>>;
+		readonly [K in keyof Views]: DomainViewQuery<ViewStateOfClass<Views[K]>, Ticks>;
 	};
 	readonly commands: {
 		readonly [C in CommandsOfAgg<Agg> as CommandTag<C>]: DomainWebCommand<
@@ -142,13 +143,14 @@ export function domainThingWeb<
 	Input extends Schema.Top,
 	Events extends Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
+	Ticks extends string = string,
 >(
 	domainThing: {
 		readonly contract: Contract;
-		readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField>;
+		readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField, Ticks>;
 	},
 	options?: DomainThingWebOptions,
-): DomainThingWebClient<Agg, Views, Events, IdField> {
+): DomainThingWebClient<Agg, Views, Events, IdField, Ticks> {
 	const { name, aggregate, idField, viewMeta, commandMeta, events } = domainThing.domain;
 	const mode = options?.mode ?? "queue";
 	const usePredict = options?.optimistic === "predict";
@@ -293,5 +295,5 @@ export function domainThingWeb<
 		commands,
 		subscriptions,
 		layer,
-	} as unknown as DomainThingWebClient<Agg, Views, Events, IdField>;
+	} as unknown as DomainThingWebClient<Agg, Views, Events, IdField, Ticks>;
 }

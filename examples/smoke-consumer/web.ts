@@ -133,7 +133,7 @@ export const SmokeDocSettings = Html.component({
 				const effective = model.draft._tag === "Editing" ? model.draft : snap.data;
 				const isDirty = model.draft._tag === "Editing";
 				const isSaving = model.save._tag === "Saving";
-				const readOnly = h.props.readOnly === true || snap.can.edit === false;
+				const readOnly = h.props.readOnly === true || snap.can.edit !== true;
 				return h.div.class("eui-card eui-stack").attr("data-selectable", "").children(
 					h.h3("Document Settings"),
 					h.label.class("eui-stack").children(
@@ -289,7 +289,7 @@ export const SmokeDocScreen = Html.component({
 					h.button
 						.class("eui-btn")
 						.attr("data-hierarchy", "primary")
-						.disabled(snap.can.edit === false || isSaving)
+						.disabled(snap.can.edit !== true || isSaving)
 						.on("click", ScreenMessage.TogglePressed({ enabled: !snap.data.enabled }))
 						.children(snap.data.enabled ? "Disable" : "Enable"),
 				);

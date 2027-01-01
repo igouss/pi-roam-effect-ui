@@ -1,10 +1,9 @@
 // Thin CSP-safe browser DevTools sink for `igouss.effect-ui-devtools`.
-// Uses Effect UI's own `MessageLog.makeEncoded` + `BrowserHost.Controllables`,
-// gives every mounted `<EffectIsland />` its own isolated Inspector session id
-// (preventing `seq`/`instance` collisions across sibling islands), handles
-// event-driven `events.controlRequested` (zero polling) with deduplicated
-// reconnect cleanup, and registers CSP-safe WebMCP tools when `document.modelContext`
-// is exposed by the browser.
+// Composes `watchHold`, `subscribeEvent`, and `callHold` from `src/chord/`
+// (zero raw `host.hold(...)`, zero hand-rolled reconnect/listener cleanup),
+// gives every mounted `<EffectIsland />` its own isolated Inspector session id,
+// encodes frames via `MessageLog.makeEncoded`, and registers CSP-safe WebMCP
+// tools when `document.modelContext` is exposed by the browser.
 
 import {
 	BACKGROUND_CONTEXT,
@@ -12,7 +11,6 @@ import {
 	type JsonValue,
 	PI_WORKSPACE,
 	type PiRoamPrincipal,
-	type Reference,
 	reportWarning,
 	type ThingId,
 	ThingsList,
@@ -22,9 +20,12 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
+import { callHold, PiHost, subscribeEvent, watchHold } from "../../src/chord/index.ts";
 import type { EffectUiDebugSink, IslandDebugChannel } from "../../src/web/host-tier.ts";
 import {
 	DEFAULT_INSPECTOR_CONFIG,
@@ -80,6 +81,7 @@ interface IslandSessionState {
  * `resume`, `dispatch`) against the exact targeted `BrowserHost.Controllable` root.
  */
 export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserDevToolsSinkHandle {
+	const sinkScope = Scope.makeUnsafe();
 	const ac = new AbortController();
 	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
 	const pageId = `page-${Math.random().toString(36).slice(2, 8)}`;
@@ -87,18 +89,34 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	const islandSessions = new Map<string, IslandSessionState>();
 	let nextIslandSeq = 0;
 
-	let inspectorRef: Reference<typeof EffectUiInspector.contract> | undefined;
+	let inspectorParams: { readonly workspace: WorkspaceId; readonly thing: ThingId } | undefined;
 	let config: InspectorConfig = DEFAULT_INSPECTOR_CONFIG;
 	let connected = false;
 	let disposed = false;
 	let webMcpRegistered = false;
 	let warnedAttachFailure = false;
 	const stops: Array<() => void> = [];
-	const liveStops: Array<() => void> = [];
+	const activeFibers = new Set<Fiber.Fiber<unknown, unknown>>();
 
-	const stopLiveListeners = () => {
-		for (const stop of liveStops) stop();
-		liveStops.length = 0;
+	const runInspectorCall = (
+		method: "ingestWireBatch" | "reportSessionMeta" | "replyControlResult",
+		payload: unknown,
+	): Promise<unknown> => {
+		const params = inspectorParams;
+		if (params === undefined) return Promise.resolve(undefined);
+		return Effect.runPromise(
+			callHold(EffectUiInspector.contract, params, method, payload).pipe(
+				Effect.provideService(PiHost, host),
+			),
+		).catch((err) => {
+			if (!disposed) {
+				reportWarning(
+					`effect-ui-devtools: ${method} failed (${err instanceof Error ? err.message : String(err)})`,
+					BACKGROUND_CONTEXT,
+				);
+			}
+			return undefined;
+		});
 	};
 
 	const stateAtSeqFor =
@@ -113,24 +131,22 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		};
 
 	const flushIsland = (st: IslandSessionState) => {
-		const ref = inspectorRef;
 		if (
 			disposed ||
 			st.disposed ||
 			!connected ||
 			!config.streamingEnabled ||
-			ref === undefined ||
+			inspectorParams === undefined ||
 			st.pendingWire.length === 0
 		) {
 			return;
 		}
-		const ingest = ref.ingestWireBatch;
-		if (ingest === undefined) return;
 		const batch = st.pendingWire.splice(0, st.pendingWire.length);
-		void ingest(
-			{ session: st.sessionId, app: st.app, batch: batch as unknown as JsonValue[] },
-			ctx,
-		).catch(() => {});
+		void runInspectorCall("ingestWireBatch", {
+			session: st.sessionId,
+			app: st.app,
+			batch: batch as unknown as JsonValue[],
+		});
 	};
 
 	const flushAll = () => {
@@ -138,20 +154,14 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	};
 
 	const reportMeta = (st: IslandSessionState, isConnected: boolean) => {
-		const ref = inspectorRef;
-		if (!connected || ref?.reportSessionMeta === undefined) return;
-		void ref
-			.reportSessionMeta(
-				{
-					session: st.sessionId,
-					app: st.app,
-					connected: isConnected,
-					pausedAtSeq: st.pausedAtSeq,
-					webMcpRegistered,
-				},
-				ctx,
-			)
-			.catch(() => {});
+		if (!connected || inspectorParams === undefined) return;
+		void runInspectorCall("reportSessionMeta", {
+			session: st.sessionId,
+			app: st.app,
+			connected: isConnected,
+			pausedAtSeq: st.pausedAtSeq,
+			webMcpRegistered,
+		});
 	};
 
 	const createIslandState = (sessionId: string, app: string): IslandSessionState => {
@@ -223,19 +233,18 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		if (st.disposed) return;
 		st.disposed = true;
 		islandSessions.delete(st.sessionId);
-		if (connected && inspectorRef?.reportSessionMeta !== undefined) {
-			void inspectorRef
-				.reportSessionMeta(
-					{ session: st.sessionId, app: st.app, connected: false, webMcpRegistered: false },
-					BACKGROUND_CONTEXT,
-				)
-				.catch(() => {});
+		if (connected && inspectorParams !== undefined) {
+			void runInspectorCall("reportSessionMeta", {
+				session: st.sessionId,
+				app: st.app,
+				connected: false,
+				webMcpRegistered: false,
+			});
 		}
 		st.controllables.clear();
 		void Effect.runPromise(Scope.close(st.scope, Exit.void)).catch(() => {});
 	};
 
-	// Fallback single-session state for direct non-island `sink.messageLog` callers.
 	let fallbackState: IslandSessionState | undefined;
 	const getFallbackState = (): IslandSessionState => {
 		if (fallbackState === undefined || fallbackState.disposed) {
@@ -259,20 +268,13 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	const handleControl = async (req: InspectorControlRequest): Promise<void> => {
 		const target = islandSessions.get(req.session);
 		if (disposed || target === undefined || target.disposed) return;
-		const ref = inspectorRef;
 		const reply = async (ok: boolean, result?: JsonValue, error?: string) => {
-			if (ref?.replyControlResult === undefined) return;
-			await ref
-				.replyControlResult(
-					{
-						id: req.id,
-						ok,
-						...(result !== undefined ? { result } : {}),
-						...(error !== undefined ? { error } : {}),
-					},
-					ctx,
-				)
-				.catch(() => {});
+			await runInspectorCall("replyControlResult", {
+				id: req.id,
+				ok,
+				...(result !== undefined ? { result } : {}),
+				...(error !== undefined ? { error } : {}),
+			});
 		};
 
 		try {
@@ -340,7 +342,10 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 	// Optional CSP-safe WebMCP registration when browser exposes `document.modelContext`.
 	const registerWebMcp = () => {
-		const doc = typeof globalThis.document !== "undefined" ? (globalThis.document as unknown as Record<string, unknown>) : undefined;
+		const doc =
+			typeof globalThis.document !== "undefined"
+				? (globalThis.document as unknown as Record<string, unknown>)
+				: undefined;
 		const mc = doc?.modelContext as WebMcpModelContext | undefined;
 		if (mc === undefined || typeof mc.registerTool !== "function") return;
 
@@ -353,8 +358,11 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				mc.registerTool!(spec);
 				webMcpTools.push(spec.name);
 				webMcpRegistered = true;
-			} catch {
-				// Ignore unsupported browser modelContext implementation.
+			} catch (err) {
+				reportWarning(
+					`effect-ui-devtools: WebMCP registerTool("${spec.name}") rejected (${err instanceof Error ? err.message : String(err)})`,
+					BACKGROUND_CONTEXT,
+				);
 			}
 		};
 
@@ -436,7 +444,25 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	};
 	registerWebMcp();
 
-	// Resolve Pi's root workspace id via `Workspace(PI_WORKSPACE)`, then hold `EffectUiInspector`.
+	const forkStream = <A, E>(stream: Stream.Stream<A, E, PiHost>, onItem: (item: A) => Promise<void> | void) => {
+		const fiber = Effect.runFork(
+			stream.pipe(
+				Stream.runForEach((item) =>
+					Effect.promise(async () => {
+						if (!disposed) await onItem(item);
+					}),
+				),
+				Effect.catchCause(() => Effect.void),
+				Effect.provideService(PiHost, host),
+			),
+		);
+		activeFibers.add(fiber);
+		fiber.addObserver(() => {
+			activeFibers.delete(fiber);
+		});
+	};
+
+	// Resolve Pi's root workspace id via `host.get`, then attach via `watchHold` + `subscribeEvent`.
 	void (async () => {
 		try {
 			const piRef = await host.get(Workspace, { workspace: PI_WORKSPACE }, ctx);
@@ -460,81 +486,37 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				rows[0]?.thing;
 
 			let boundId: ThingId | undefined;
-			const attachInspector = async (thingId: ThingId) => {
+			const attachInspector = (thingId: ThingId) => {
 				if (disposed || boundId === thingId) return;
 				boundId = thingId;
-				const ref = host.hold(EffectUiInspector.contract, { workspace: rootWorkspace, thing: thingId }, ctx);
-				inspectorRef = ref;
-				stops.push(() => ref.release());
+				const params = { workspace: rootWorkspace, thing: thingId };
+				inspectorParams = params;
 
-				const stateHandle = await ref.state.watch(ctx);
-				if (disposed) {
-					void stateHandle.stop();
-					return;
-				}
-				stops.push(() => void stateHandle.stop());
-
-				const onLive = async () => {
-					if (disposed || ref.state.value.kind !== "live") return;
-					// Clean up any previous live listeners before re-attaching (prevents duplicates on reconnect).
-					stopLiveListeners();
-					connected = true;
-					if (ref.config !== undefined) {
-						const cfgHandle = await ref.config.watch(ctx);
-						if (!disposed) {
-							config = cfgHandle.value;
-							liveStops.push(() => void cfgHandle.stop());
-							cfgHandle.start(async (call) => {
-								if (!disposed && call.kind === "value") {
-									config = call.value;
-									flushAll();
-								}
-							});
-						} else {
-							void cfgHandle.stop();
+				// 1. Live `config` stream via `watchHold` (owns reconnects, revocation, and RemoteObject sharing).
+				forkStream(
+					watchHold(EffectUiInspector.contract, params, { read: ["config"] }),
+					(snap) => {
+						const wasConnected = connected;
+						connected = true;
+						config = snap.data.config;
+						if (!wasConnected) {
+							for (const st of islandSessions.values()) reportMeta(st, true);
 						}
-					}
-					if (ref.controlRequested !== undefined) {
-						const evSub = await ref.controlRequested.on(
-							async (envelope) => {
-								await handleControl(envelope.value);
-							},
-							ctx,
-						);
-						if (!disposed) {
-							liveStops.push(() => void evSub.stop());
-						} else {
-							void evSub.stop();
-						}
-					}
-					for (const st of islandSessions.values()) {
-						reportMeta(st, true);
-						flushIsland(st);
-					}
-				};
+						flushAll();
+					},
+				);
 
-				const onStateChange = async (kind: string) => {
-					if (disposed) return;
-					if (kind === "live") {
-						await onLive();
-					} else {
-						connected = false;
-						stopLiveListeners();
-					}
-				};
-
-				await onStateChange(stateHandle.value.kind);
-				stateHandle.start(async (call) => {
-					if (!disposed && call.kind === "value") {
-						await onStateChange(call.value.kind);
-					}
-				});
+				// 2. Resilient control event stream via `subscribeEvent` (auto-resubscribes on reconnect).
+				forkStream(
+					subscribeEvent(EffectUiInspector.contract, params, "controlRequested"),
+					(req) => handleControl(req),
+				);
 			};
 
 			const initialId = findInspectorId(listHandle.value.rows);
 			if (initialId !== undefined) {
 				void listHandle.stop();
-				await attachInspector(initialId);
+				attachInspector(initialId);
 			} else {
 				stops.push(() => void listHandle.stop());
 				listHandle.start(async (call) => {
@@ -542,7 +524,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					const id = findInspectorId(call.value.rows);
 					if (id !== undefined) {
 						void listHandle.stop();
-						await attachInspector(id);
+						attachInspector(id);
 					}
 				});
 			}
@@ -573,12 +555,15 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		dispose: async () => {
 			if (disposed) return;
 			disposed = true;
-			stopLiveListeners();
 			for (const st of [...islandSessions.values()]) disposeIslandState(st);
 			islandSessions.clear();
 			ac.abort();
+			const fibers = [...activeFibers];
+			activeFibers.clear();
+			await Promise.all(fibers.map((f) => Effect.runPromise(Fiber.interrupt(f)).catch(() => {})));
 			for (const stop of stops) stop();
 			stops.length = 0;
+			await Effect.runPromise(Scope.close(sinkScope, Exit.void)).catch(() => {});
 		},
 	};
 }

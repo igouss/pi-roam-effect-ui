@@ -115,6 +115,7 @@ export interface DomainThingMeta<
 	Input extends Schema.Top = Schema.Top,
 	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
+	Ticks extends string = string,
 > {
 	readonly name: string;
 	readonly aggregate: Agg;
@@ -144,6 +145,7 @@ export interface DomainThingMeta<
 	>;
 	readonly events: Events;
 	readonly eventTick: string;
+	readonly tickNames: ReadonlyArray<Ticks>;
 	readonly storeVersion: number;
 	readonly migrateStore?: ((raw: unknown, fromVersion: number) => unknown) | undefined;
 	readonly storeValue: ThingValue<ThingKind<Contract, any, unknown>, JsonValue>;
@@ -158,8 +160,9 @@ export type DomainThing<
 	Input extends Schema.Top = Schema.Top,
 	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
+	Ticks extends string = string,
 > = K & {
-	readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField>;
+	readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField, Ticks>;
 };
 
 export interface DomainThingParams {

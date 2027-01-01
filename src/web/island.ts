@@ -48,10 +48,13 @@ import { makePortalRegistry, type PortalEntry, PortalRegistry } from "./portal.t
 /** Services available inside every mounted Effect UI island. */
 export type IslandServices = HostTierServices | PiPage | PortalRegistry;
 
-/** Any HTML-mountable Effect UI component (supports `Msg = never` as well as concrete message unions). */
+/**
+ * Any HTML-mountable Effect UI component (supports `Msg = never` as well as concrete message unions).
+ * Requires `definition.name` explicitly (never `Function.prototype.name`, which esbuild minifies).
+ */
 export interface AnyMountableComponent {
 	readonly [Component.TypeId]: unknown;
-	readonly name?: string;
+	readonly definition: { readonly name: string };
 }
 
 export type ComponentPropsOf<C> = C extends Component.Members<any, infer P, any, any, any, any, any, any>
@@ -88,6 +91,18 @@ export interface EffectIslandProps<Props = Record<string, unknown>, Events = unk
 
 const isNodeEnvironment = (): boolean =>
 	typeof globalThis.process !== "undefined" && typeof globalThis.process.versions?.node === "string";
+
+// `effect@4.2.3`'s `package.json` omits `dist/ui/MessageLog.js` from `sideEffects`, so if a
+// consumer web bundle only references the re-exported `MessageLog.MessageLog` and `MessageLog.noop`,
+// esbuild tree-shakes `MessageLog.js` and drops its top-level `messageLog.load(Recorder.make)`,
+// leaving `messageLog.recorder === undefined` and silently disabling DevTools recording!
+// Invoking `MessageLog.makeMemory` once ensures `MessageLog.js` stays in every consumer bundle.
+let recorderEnsured = false;
+function ensureMessageLogRecorder(): void {
+	if (recorderEnsured) return;
+	recorderEnsured = true;
+	MessageLog.makeMemory({ size: 1 });
+}
 
 function IslandCommandBinder<A, Msg>({
 	binding,
@@ -157,21 +172,15 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 			() => latestRouteRef.current,
 		);
 
-		// Construct the host-tier Layer inside THIS bundle's `effect` using the raw
-		// shared service instances from `HostTier` (avoids cross-bundle Layer AST coupling
-		// if plugins ever ship different `effect` minor versions).
-		const tierLayer =
-			tier.queryCache !== undefined && tier.reactivity !== undefined
-				? Layer.mergeAll(
-						Layer.succeed(PiHost, tier.host),
-						Layer.succeed(AtomRegistry.AtomRegistry, tier.atomRegistry),
-						Layer.succeed(Reactivity.Reactivity, tier.reactivity),
-						Layer.succeed(Query.Cache, tier.queryCache),
-						...(tier.connectivity !== undefined
-							? [Layer.succeed(Query.Connectivity, tier.connectivity)]
-							: []),
-					)
-				: tier.layer;
+		// Construct the host-tier Layer inside THIS bundle's `effect` using only the
+		// raw shared service handles from `HostTier` (zero cross-bundle Layer AST coupling).
+		const tierLayer = Layer.mergeAll(
+			Layer.succeed(PiHost, tier.host),
+			Layer.succeed(AtomRegistry.AtomRegistry, tier.atomRegistry),
+			Layer.succeed(Reactivity.Reactivity, tier.reactivity),
+			Layer.succeed(Query.Cache, tier.queryCache),
+			Layer.succeed(Query.Connectivity, tier.connectivity),
+		);
 
 		const baseLayer = Layer.mergeAll(
 			tierLayer,
@@ -185,10 +194,8 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 
 		const providedComponent = Component.provide(islandProps.component as never, [fullLayer as never]);
 		const inspect = islandProps.inspect !== false;
-		const componentName =
-			(islandProps.component as { readonly definition?: { readonly name?: string } }).definition?.name ??
-			islandProps.component.name ??
-			"EffectIsland";
+		if (inspect) ensureMessageLogRecorder();
+		const componentName = islandProps.component.definition.name;
 		const islandDebug =
 			inspect && typeof tier.debugSlot.attachIsland === "function"
 				? tier.debugSlot.attachIsland(reactId, componentName)
@@ -244,8 +251,9 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 		return () => {
 			cancelled = true;
 			if (rootRef.current === root) rootRef.current = undefined;
-			islandDebug?.dispose();
-			void Effect.runPromise(Scope.close(islandScope, Exit.void));
+			void Effect.runPromise(Scope.close(islandScope, Exit.void)).finally(() => {
+				islandDebug?.dispose();
+			});
 		};
 	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);
 

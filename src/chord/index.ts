@@ -6,6 +6,7 @@ export {
 	type EventPayloadOf,
 	type MethodNameOf,
 	PiHost,
+	recordKeys,
 	runChordEffect,
 	type StateNameOf,
 	type StateValueOf,

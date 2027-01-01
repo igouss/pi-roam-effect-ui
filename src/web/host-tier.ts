@@ -39,47 +39,50 @@ import { DEFAULT_CHORD_TTL, PiHost } from "../chord/index.ts";
 
 const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
 
-interface SharedPiAtoms {
-	readonly PiLanguageAtom: Atom.Writable<Language | undefined>;
-	readonly PiLanguage: UiAtom.Shared<"pi.language", Language | undefined>;
-	readonly PiThemeAtom: Atom.Writable<Theme>;
-	readonly PiTheme: UiAtom.Shared<"pi.theme", Theme>;
-	readonly PiConnectionAtom: Atom.Writable<ConnectionState>;
-	readonly PiConnection: UiAtom.Shared<"pi.connection", ConnectionState>;
-}
-
-function getSharedPiAtoms(): SharedPiAtoms {
+/**
+ * Creates or retrieves a cross-bundle singleton `Atom.Writable` + `UiAtom.Shared` pair.
+ * Because Chord bundles each plugin's `web.ts` separately, module-level `Atom.make`
+ * would diverge across plugins; routing all shared Pi atoms through this helper
+ * makes cross-bundle atom divergence unrepresentable.
+ */
+function defineGlobalPiAtom<const Name extends string, T>(
+	slot: string,
+	name: Name,
+	initial: T,
+): {
+	readonly atom: Atom.Writable<T>;
+	readonly shared: UiAtom.Shared<Name, T>;
+} {
 	const g = globalThis as Record<PropertyKey, unknown>;
-	const existing = g[GLOBAL_ATOMS_KEY] as SharedPiAtoms | undefined;
+	let store = g[GLOBAL_ATOMS_KEY] as Record<string, { readonly atom: Atom.Writable<any>; readonly shared: UiAtom.Shared<any, any> }> | undefined;
+	if (store === undefined) {
+		store = Object.create(null) as Record<string, { readonly atom: Atom.Writable<any>; readonly shared: UiAtom.Shared<any, any> }>;
+		g[GLOBAL_ATOMS_KEY] = store;
+	}
+	const existing = store[slot];
 	if (existing !== undefined) return existing;
-	const languageAtom = Atom.make<Language | undefined>(undefined).pipe(Atom.keepAlive);
-	const themeAtom = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
-	const connectionAtom = Atom.make<ConnectionState>("connected").pipe(Atom.keepAlive);
-	const created: SharedPiAtoms = {
-		PiLanguageAtom: languageAtom,
-		PiLanguage: UiAtom.share(languageAtom, { name: "pi.language" }),
-		PiThemeAtom: themeAtom,
-		PiTheme: UiAtom.share(themeAtom, { name: "pi.theme" }),
-		PiConnectionAtom: connectionAtom,
-		PiConnection: UiAtom.share(connectionAtom, { name: "pi.connection" }),
-	};
-	g[GLOBAL_ATOMS_KEY] = created;
-	return created;
+	const atom = Atom.make<T>(initial).pipe(Atom.keepAlive);
+	const shared = UiAtom.share(atom, { name });
+	const pair = { atom, shared };
+	store[slot] = pair;
+	return pair;
 }
 
-const sharedPiAtoms = getSharedPiAtoms();
+const piLanguagePair = defineGlobalPiAtom<"pi.language", Language | undefined>("language", "pi.language", undefined);
+const piThemePair = defineGlobalPiAtom<"pi.theme", Theme>("theme", "pi.theme", FALLBACK_THEMES.light);
+const piConnectionPair = defineGlobalPiAtom<"pi.connection", ConnectionState>("connection", "pi.connection", "connected");
 
 /** Active Pi Roam language (`undefined` until loaded). Singleton across Chord web bundles. */
-export const PiLanguageAtom: Atom.Writable<Language | undefined> = sharedPiAtoms.PiLanguageAtom;
-export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = sharedPiAtoms.PiLanguage;
+export const PiLanguageAtom: Atom.Writable<Language | undefined> = piLanguagePair.atom;
+export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = piLanguagePair.shared;
 
 /** Active Pi Roam theme. Singleton across Chord web bundles. */
-export const PiThemeAtom: Atom.Writable<Theme> = sharedPiAtoms.PiThemeAtom;
-export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = sharedPiAtoms.PiTheme;
+export const PiThemeAtom: Atom.Writable<Theme> = piThemePair.atom;
+export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = piThemePair.shared;
 
 /** Active Pi Roam server connection state (also drives `Query.Connectivity`). Singleton across Chord web bundles. */
-export const PiConnectionAtom: Atom.Writable<ConnectionState> = sharedPiAtoms.PiConnectionAtom;
-export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = sharedPiAtoms.PiConnection;
+export const PiConnectionAtom: Atom.Writable<ConnectionState> = piConnectionPair.atom;
+export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = piConnectionPair.shared;
 
 /** Formats a Chord `MessageData` in `language`, falling back to its key. */
 export function formatMessage(message: MessageData, language: Language | undefined): string {
@@ -243,6 +246,7 @@ function createDebugSinkSlot(): DebugSinkSlot {
 	};
 
 	const attachIsland = (islandId: string, componentName: string) => {
+		let islandDisposed = false;
 		const island: ActiveIsland = {
 			id: islandId,
 			componentName,
@@ -255,15 +259,16 @@ function createDebugSinkSlot(): DebugSinkSlot {
 
 		const islandMessageLog: MessageLog.MessageLog = {
 			get enabled() {
-				return true;
+				return !islandDisposed;
 			},
 			record: (entry) => {
+				if (islandDisposed) return;
 				logFailure(entry);
 				for (const sink of sinks) {
 					const ch = island.channels.get(sink);
 					if (ch !== undefined) {
 						ch.messageLog?.record(entry);
-					} else {
+					} else if (sink.attachIsland === undefined) {
 						sink.messageLog?.record(entry);
 					}
 				}
@@ -272,6 +277,7 @@ function createDebugSinkSlot(): DebugSinkSlot {
 
 		const islandControllables: BrowserHost.Controllables = {
 			register: (root) => {
+				if (islandDisposed) return () => {};
 				island.roots.add(root);
 				for (const sink of sinks) attachIslandToSink(island, sink);
 				return () => {
@@ -291,6 +297,8 @@ function createDebugSinkSlot(): DebugSinkSlot {
 			messageLog: islandMessageLog,
 			controllables: islandControllables,
 			dispose: () => {
+				if (islandDisposed) return;
+				islandDisposed = true;
 				islands.delete(islandId);
 				for (const regs of island.rootRegs.values()) {
 					for (const unreg of regs.values()) unreg();
