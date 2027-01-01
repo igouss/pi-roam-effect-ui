@@ -74,19 +74,20 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const isEffectNumberUnion = (branches: ReadonlyArray<unknown>): boolean => {
-	if (branches.length !== 2) return false;
-	const [a, b] = branches;
-	const isNum = (x: unknown) => isPlainObject(x) && x.type === "number" && Object.keys(x).length === 1;
-	const isNonFinite = (x: unknown) =>
-		isPlainObject(x) &&
-		x.type === "string" &&
-		Array.isArray(x.enum) &&
-		x.enum.length === 3 &&
-		x.enum.includes("Infinity") &&
-		x.enum.includes("-Infinity") &&
-		x.enum.includes("NaN");
-	return (isNum(a) && isNonFinite(b)) || (isNum(b) && isNonFinite(a));
+const isNonFiniteNumberBranch = (x: unknown): boolean =>
+	isPlainObject(x) &&
+	x.type === "string" &&
+	Array.isArray(x.enum) &&
+	x.enum.length === 3 &&
+	x.enum.includes("Infinity") &&
+	x.enum.includes("-Infinity") &&
+	x.enum.includes("NaN");
+
+const stripEffectNonFiniteBranch = (branches: ReadonlyArray<unknown>): ReadonlyArray<unknown> | undefined => {
+	const hasNumber = branches.some((x) => isPlainObject(x) && x.type === "number");
+	if (!hasNumber) return undefined;
+	const filtered = branches.filter((x) => !isNonFiniteNumberBranch(x));
+	return filtered.length < branches.length ? filtered : undefined;
 };
 
 const extractOpenRecordValue = (branch: unknown): unknown | undefined => {
@@ -233,12 +234,28 @@ function normalizeNode(node: unknown, origins: ReadonlyMap<string, PiSchema>): u
 	}
 
 	const rawBranches = Array.isArray(node.anyOf) ? node.anyOf : Array.isArray(node.oneOf) ? node.oneOf : undefined;
-	if (rawBranches !== undefined && isEffectNumberUnion(rawBranches)) {
-		const out: Record<string, unknown> = { type: "number" };
-		for (const [k, v] of Object.entries(node)) {
-			if (k !== "anyOf" && k !== "oneOf" && CHORD_KEYWORDS.has(k)) out[k] = v;
+	if (rawBranches !== undefined) {
+		const stripped = stripEffectNonFiniteBranch(rawBranches);
+		if (stripped !== undefined) {
+			if (stripped.length === 1) {
+				const single = normalizeNode(stripped[0], origins);
+				if (isPlainObject(single)) {
+					const out: Record<string, unknown> = { ...single };
+					for (const [k, v] of Object.entries(node)) {
+						if (k !== "anyOf" && k !== "oneOf" && CHORD_KEYWORDS.has(k) && !(k in out)) out[k] = v;
+					}
+					return out;
+				}
+				return single;
+			}
+			const out: Record<string, unknown> = {
+				anyOf: stripped.map((v) => normalizeNode(v, origins)),
+			};
+			for (const [k, v] of Object.entries(node)) {
+				if (k !== "anyOf" && k !== "oneOf" && CHORD_KEYWORDS.has(k)) out[k] = v;
+			}
+			return out;
 		}
-		return out;
 	}
 
 	const out: Record<string, unknown> = {};

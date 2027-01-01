@@ -36,25 +36,49 @@ import * as Query from "effect/ui/Query";
 import * as UiAtom from "effect/ui/UiAtom";
 import { DEFAULT_CHORD_TTL, PiHost } from "../chord/index.ts";
 
-/** Active Pi Roam language (`undefined` until loaded). */
-export const PiLanguageAtom: Atom.Writable<Language | undefined> = Atom.make<Language | undefined>(undefined).pipe(
-	Atom.keepAlive,
-);
-export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = UiAtom.share(PiLanguageAtom, {
-	name: "pi.language",
-});
+const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
 
-/** Active Pi Roam theme. */
-export const PiThemeAtom: Atom.Writable<Theme> = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
-export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = UiAtom.share(PiThemeAtom, { name: "pi.theme" });
+interface SharedPiAtoms {
+	readonly PiLanguageAtom: Atom.Writable<Language | undefined>;
+	readonly PiLanguage: UiAtom.Shared<"pi.language", Language | undefined>;
+	readonly PiThemeAtom: Atom.Writable<Theme>;
+	readonly PiTheme: UiAtom.Shared<"pi.theme", Theme>;
+	readonly PiConnectionAtom: Atom.Writable<ConnectionState>;
+	readonly PiConnection: UiAtom.Shared<"pi.connection", ConnectionState>;
+}
 
-/** Active Pi Roam server connection state (also drives `Query.Connectivity`). */
-export const PiConnectionAtom: Atom.Writable<ConnectionState> = Atom.make<ConnectionState>("connected").pipe(
-	Atom.keepAlive,
-);
-export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = UiAtom.share(PiConnectionAtom, {
-	name: "pi.connection",
-});
+function getSharedPiAtoms(): SharedPiAtoms {
+	const g = globalThis as Record<PropertyKey, unknown>;
+	const existing = g[GLOBAL_ATOMS_KEY] as SharedPiAtoms | undefined;
+	if (existing !== undefined) return existing;
+	const languageAtom = Atom.make<Language | undefined>(undefined).pipe(Atom.keepAlive);
+	const themeAtom = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
+	const connectionAtom = Atom.make<ConnectionState>("connected").pipe(Atom.keepAlive);
+	const created: SharedPiAtoms = {
+		PiLanguageAtom: languageAtom,
+		PiLanguage: UiAtom.share(languageAtom, { name: "pi.language" }),
+		PiThemeAtom: themeAtom,
+		PiTheme: UiAtom.share(themeAtom, { name: "pi.theme" }),
+		PiConnectionAtom: connectionAtom,
+		PiConnection: UiAtom.share(connectionAtom, { name: "pi.connection" }),
+	};
+	g[GLOBAL_ATOMS_KEY] = created;
+	return created;
+}
+
+const sharedPiAtoms = getSharedPiAtoms();
+
+/** Active Pi Roam language (`undefined` until loaded). Singleton across Chord web bundles. */
+export const PiLanguageAtom: Atom.Writable<Language | undefined> = sharedPiAtoms.PiLanguageAtom;
+export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = sharedPiAtoms.PiLanguage;
+
+/** Active Pi Roam theme. Singleton across Chord web bundles. */
+export const PiThemeAtom: Atom.Writable<Theme> = sharedPiAtoms.PiThemeAtom;
+export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = sharedPiAtoms.PiTheme;
+
+/** Active Pi Roam server connection state (also drives `Query.Connectivity`). Singleton across Chord web bundles. */
+export const PiConnectionAtom: Atom.Writable<ConnectionState> = sharedPiAtoms.PiConnectionAtom;
+export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = sharedPiAtoms.PiConnection;
 
 /** Formats a Chord `MessageData` in `language`, falling back to its key. */
 export function formatMessage(message: MessageData, language: Language | undefined): string {

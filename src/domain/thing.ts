@@ -75,6 +75,8 @@ export interface DefineDomainThingConfig<
 	readonly views: Views;
 	readonly input: Input;
 	readonly initialEvents?: ((id: string, input: Input["Type"]) => ReadonlyArray<{ readonly _tag: string }>) | undefined;
+	/** Who may make one (left out: only its plugin's server code). E.g. `{ atLeast: editor }`. */
+	readonly make?: Parameters<Plugin<string>["thing"]>[1]["make"] | undefined;
 	readonly seed?: { readonly name: string; readonly input: Input["Type"] } | undefined;
 	readonly ticks: Ticks;
 	/** Default tick granting all views (defaults to `"read"` or first declared tick). */
@@ -191,6 +193,7 @@ export function defineDomainThing<
 	const kind = plug.thing(config.name, {
 		version: config.version ?? 1,
 		input: toPiSchema(config.input),
+		...(config.make !== undefined ? { make: config.make } : {}),
 		...(config.seed !== undefined ? { seed: config.seed } : {}),
 		state,
 		methods: methods as any,

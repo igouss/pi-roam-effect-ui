@@ -258,13 +258,13 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			const rootWorkspace: WorkspaceId = piRef.info.value.workspace;
 			if (disposed) return;
 
-			const listRef = host.hold(
+			const listRef = await host.get(
 				ThingsList,
 				{ workspace: rootWorkspace, kind: EffectUiInspector.name, from: "" },
 				ctx,
-				{ follow: ["list"] },
 			);
 			stops.push(() => listRef.release());
+			if (disposed || listRef.list === undefined) return;
 			const listHandle = await listRef.list.watch(ctx);
 			if (disposed) {
 				void listHandle.stop();

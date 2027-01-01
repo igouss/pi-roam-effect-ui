@@ -3,11 +3,16 @@
 // runtime imports!
 
 import type { FacetSelf, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { type CodeModeTool, thingTools } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	type CodeModeTool,
+	makeAsAgents,
+	type SessionObjects,
+	thingTools,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
-import { defineEffectTool, withWorkerThing } from "../worker/index.ts";
+import { defineEffectTool, PiWorker, withWorkerThing } from "../worker/index.ts";
 import type { DomainThing } from "./types.ts";
 
 const toKebabCase = (name: string): string =>
@@ -21,6 +26,10 @@ export interface DomainThingToolsOptions {
 	readonly instructions?: string | undefined;
 	readonly include?: readonly string[] | undefined;
 	readonly exclude?: readonly string[] | undefined;
+	/** Register a `make` tool that creates a new Thing in the session or at `workspace` via `makeAsAgents`. */
+	readonly make?: boolean | { readonly description?: string | undefined } | undefined;
+	/** Optional additional custom tools to include on the same kind namespace. */
+	readonly extraTools?: ((objects: SessionObjects) => readonly CodeModeTool[]) | undefined;
 }
 
 /** Returns the exact `kebab-case` tool verb names `domainThingTools` generates for `domainThing`. */
@@ -54,6 +63,44 @@ export function domainThingTools(
 		...(options?.instructions !== undefined ? { instructions: options.instructions } : {}),
 		tools: (objects): readonly CodeModeTool[] => {
 			const built: CodeModeTool[] = [];
+
+			// 0. Optional `make` tool (creates a new Thing in the current session or at `workspace`).
+			if (options?.make && allow("make")) {
+				const makeDesc =
+					typeof options.make === "object" && options.make.description !== undefined
+						? options.make.description
+						: `Create a new ${domainThing.domain.name} thing in this session or at \`workspace\`. Answers \`{ thing }\`.`;
+				const makeInput = Schema.Struct({
+					name: Schema.String,
+					workspace: Schema.optional(PiWorkspaceIdSchema),
+					input: Schema.optional(domainThing.domain.inputSchema),
+				});
+				built.push(
+					defineEffectTool({
+						name: "make",
+						description: makeDesc,
+						input: makeInput,
+						output: Schema.Struct({ thing: PiThingIdSchema }),
+						run: (args) =>
+							Effect.gen(function* () {
+								const worker = yield* PiWorker;
+								const thing = yield* worker.chord((ctx) =>
+									makeAsAgents(
+										objects.here,
+										args.workspace as WorkspaceId | undefined,
+										domainThing as never,
+										{
+											name: args.name,
+											input: (args.input ?? {}) as never,
+										},
+										ctx,
+									),
+								);
+								return { thing };
+							}),
+					}),
+				);
+			}
 
 			// 1. View read tools: `get-<view>`
 			for (const [viewKey, viewMeta] of domainThing.domain.viewMeta.entries()) {
@@ -132,6 +179,10 @@ export function domainThingTools(
 						},
 					}),
 				);
+			}
+
+			if (options?.extraTools !== undefined) {
+				built.push(...options.extraTools(objects));
 			}
 
 			return built;
