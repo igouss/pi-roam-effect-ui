@@ -209,8 +209,8 @@ type WatchEvent<S> =
 
 function buildCanMap(contract: Contract, granted: ReadonlySet<string> | undefined): Record<string, boolean> {
 	const out: Record<string, boolean> = {};
-	for (const tick of Object.keys(ticksOf(contract))) {
-		out[tick] = granted?.has(tick) === true;
+	for (const info of ticksOf(contract)) {
+		out[info.name] = granted?.has(info.name) === true;
 	}
 	return out;
 }

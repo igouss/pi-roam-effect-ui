@@ -314,6 +314,14 @@ describe("Real 3-Tier E2E — React 19 StrictMode + SQLite + Portals + DevTools"
 		// 1. All 3 sibling SmokeDoc islands hydrate via shared HostTier & render live SQLite data!
 		await waitForText(act, container, (txt) => txt.includes("Live React 19") && txt.includes("Unbraided!"), "initial SmokeDoc");
 
+		// 1b. Verify `snap.can.control === true` actually renders interactive control buttons in EffectUiInspector!
+		await waitForText(
+			act,
+			container,
+			(txt) => txt.includes("Streaming: ON") && txt.includes("Dispatch: Allowed"),
+			"EffectUiInspector interactive control buttons (can.control === true)",
+		);
+
 		// 2. Verify inline `reactPortal(BoltIcon)` rendered an SVG inside the pure-.ts Effect UI island!
 		assert.ok(container.querySelector("[data-eui-portal] svg") !== null, "Expected BoltIcon SVG inside [data-eui-portal]");
 
