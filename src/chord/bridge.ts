@@ -254,6 +254,18 @@ function buildCanMap<C extends Contract>(
 	return out as { readonly [T in TickName<C>]: boolean };
 }
 
+function sameGrantedSet(
+	a: ReadonlySet<string> | undefined,
+	b: ReadonlySet<string> | undefined,
+): boolean {
+	if (a === b) return true;
+	if (a === undefined || b === undefined || a.size !== b.size) return false;
+	for (const k of a) {
+		if (!b.has(k)) return false;
+	}
+	return true;
+}
+
 /**
  * Watches a Chord object via `host.hold(...)` as a live Effect `Stream`.
  * Joins Chord's shared `RemoteObject` (zero duplicate wire holds), emits
@@ -292,6 +304,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 			let stateStop: (() => void) | undefined;
 			let closed = false;
 			let wasLive = false;
+			let isReconnecting = false;
 			let lastGranted: ReadonlySet<string> | undefined;
 			let lastValues: ReadonlyArray<unknown> | undefined;
 
@@ -368,12 +381,18 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				if (closed) return;
 				const state: RefState = ref.state.value;
 				if (state.kind === "loading") {
-					if (wasLive) Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+					if (wasLive) {
+						isReconnecting = true;
+						Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+					}
 					return;
 				}
 				if (state.kind === "failed") {
 					if (state.cause.kind === "transient" || state.cause.kind === "waiting") {
-						if (wasLive) Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+						if (wasLive) {
+							isReconnecting = true;
+							Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+						}
 						return;
 					}
 					if (state.cause.kind === "denied") {
@@ -418,7 +437,8 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				const granted = (ref as { readonly granted?: ReadonlySet<string> }).granted;
 				if (
 					wasLive &&
-					lastGranted === granted &&
+					!isReconnecting &&
+					sameGrantedSet(lastGranted, granted) &&
 					lastValues !== undefined &&
 					lastValues.length === values.length &&
 					values.every((v, i) => Object.is(v, lastValues![i]))
@@ -427,7 +447,8 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				}
 
 				wasLive = true;
-				lastGranted = granted;
+				isReconnecting = false;
+				lastGranted = granted === undefined ? undefined : new Set(granted);
 				lastValues = values;
 				const snapshot: ChordSnapshot<C, R> = {
 					data: data as ChordSnapshot<C, R>["data"],
@@ -622,12 +643,14 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 
 			const ac = new AbortController();
 			let stateHandle: { stop(): Promise<unknown> } | undefined;
+			let activeMember: EventMember<EventPayloadOf<C, E>> | undefined;
 			let activeSub: { stop(): void | Promise<unknown>; readonly closed?: Promise<unknown> } | undefined;
 			let activeSubAc: AbortController | undefined;
 			let attachGen = 0;
 
 			const stopSub = () => {
 				attachGen += 1;
+				activeMember = undefined;
 				activeSubAc?.abort();
 				activeSubAc = undefined;
 				const prev = activeSub;
@@ -644,12 +667,11 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 			);
 
 			const attach = () => {
-				stopSub();
-				const gen = attachGen;
 				const member = (
 					ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>
 				)[eventName];
 				if (member === undefined) {
+					stopSub();
 					Queue.failCauseUnsafe(
 						queue,
 						Cause.fail(
@@ -660,6 +682,13 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 					);
 					return;
 				}
+				// Keep the live subscription intact across unrelated tick/state transitions on the same member.
+				if (activeMember === member && (activeSub !== undefined || activeSubAc !== undefined)) {
+					return;
+				}
+				stopSub();
+				const gen = attachGen;
+				activeMember = member;
 				const subAc = new AbortController();
 				activeSubAc = subAc;
 				const subCtx = withAbortSignal(subAc.signal, BACKGROUND_CONTEXT);
@@ -680,7 +709,9 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 						if (closed !== undefined) {
 							void closed.then((end) => {
 								if (ac.signal.aborted || subAc.signal.aborted || gen !== attachGen) return;
+								activeMember = undefined;
 								activeSub = undefined;
+								activeSubAc = undefined;
 								if (end.kind === "failed") {
 									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
 								} else if (ref.state.value.kind === "live") {
@@ -706,6 +737,9 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 					})
 					.catch((err) => {
 						if (!ac.signal.aborted && !subAc.signal.aborted && gen === attachGen) {
+							activeMember = undefined;
+							activeSub = undefined;
+							activeSubAc = undefined;
 							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
 						}
 					});
@@ -718,16 +752,18 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 						attach();
 						break;
 					case "loading":
-						stopSub();
+						// Chord's `EventMember.on` subscribes "bound or not" and survives
+						// `loading` / object-rebuild transitions without dropping in-flight events.
 						break;
 					case "failed":
-						stopSub();
 						if (state.cause.kind === "denied") {
+							stopSub();
 							Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.cause.error)));
 						} else if (state.cause.kind === "broken") {
+							stopSub();
 							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(state.cause.error)));
 						}
-						// transient / waiting: stay paused until next "live" transition
+						// transient / waiting: keep the `EventMember.on` listener bound across reconnects
 						break;
 					case "ended":
 						stopSub();

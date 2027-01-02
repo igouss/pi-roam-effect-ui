@@ -137,7 +137,11 @@ export function EffectIsland<Props = Record<string, unknown>, Events = unknown, 
 	const [mountError, setMountError] = useState<Error | undefined>(undefined);
 
 	useEffect(() => {
-		if (islandProps.tier !== undefined || provider === undefined) return;
+		if (islandProps.tier !== undefined) return;
+		if (provider === undefined) {
+			setResolvedTier(undefined);
+			return;
+		}
 		setResolvedTier(provider.tierFor(host));
 	}, [islandProps.tier, provider, host]);
 

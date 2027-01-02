@@ -38,8 +38,19 @@ export function effectRuntime<R>(
 
 	contribute(host, name, (self) => {
 		self.open(
-			async () => {
+			async (ctx) => {
 				const rt = ManagedRuntime.make(layer);
+				try {
+					// Materialize the Layer eagerly during Chord activation so startup resources
+					// run immediately and layer build failures surface to Chord supervision.
+					await rt.runPromise(
+						Effect.void,
+						ctx.abortSignal !== undefined ? { signal: ctx.abortSignal } : undefined,
+					);
+				} catch (err) {
+					await rt.dispose();
+					throw err;
+				}
 				current = rt;
 				return rt;
 			},

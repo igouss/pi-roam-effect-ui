@@ -141,6 +141,15 @@ export function serveDomainThing<R = never>(
 			? effectRuntime<R>(host, `${domainThing.name}.runtime`, options.layer)
 			: undefined;
 
+	// `implement` runs per `(thing, caller)`, so cross-caller push events fan out
+	// through a facet-level registry cleaned up in each caller attempt's `self.open/close`.
+	const eventFanout = new Map<ThingId, Set<(channel: string, payload: unknown) => void>>();
+	const broadcastDomainEvent = (thing: ThingId, channel: string, payload: unknown) => {
+		const targets = eventFanout.get(thing);
+		if (targets === undefined) return;
+		for (const emit of targets) emit(channel, payload);
+	};
+
 	const publishRowFacts = async (
 		workspace: WorkspaceId,
 		thing: ThingId,
@@ -195,16 +204,38 @@ export function serveDomainThing<R = never>(
 			for (const evKey of Object.keys(declaredEvents)) {
 				eventChannels.set(evKey, self.events());
 			}
+			const emitLocal = (channel: string, payload: unknown) => {
+				eventChannels.get(channel)?.emit(payload);
+			};
+			if (eventChannels.size > 0) {
+				self.open(
+					async () => {
+						let set = eventFanout.get(thing);
+						if (set === undefined) {
+							set = new Set();
+							eventFanout.set(thing, set);
+						}
+						set.add(emitLocal);
+						return true;
+					},
+					() => {
+						const set = eventFanout.get(thing);
+						if (set !== undefined) {
+							set.delete(emitLocal);
+							if (set.size === 0) eventFanout.delete(thing);
+						}
+					},
+				);
+			}
 			const emitChannel = (channel: string, payload: unknown) => {
-				const ch = eventChannels.get(channel);
-				if (ch === undefined) {
+				if (!eventChannels.has(channel)) {
 					reportWarning(
 						`${domainThing.name}: emit("${channel}") ignored — event channel is not declared`,
 						BACKGROUND_CONTEXT,
 					);
 					return;
 				}
-				ch.emit(payload);
+				broadcastDomainEvent(thing, channel, payload);
 			};
 
 			const impl: Record<string, unknown> = {};

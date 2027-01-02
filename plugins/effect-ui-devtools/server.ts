@@ -265,7 +265,7 @@ export default defineFacet((host) => {
 						if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
 						const rec = raw as Record<string, unknown>;
 						if (typeof rec._tag !== "string" || typeof rec.seq !== "number") continue;
-						const entry = ({ ...rec, session: typeof rec.session === "string" ? rec.session : session } as unknown) as MessageLog.WireEntry;
+						const entry = ({ ...rec, session } as unknown) as MessageLog.WireEntry;
 						wireEntries.push(entry);
 						if (rec.seq > m.lastIngestedSeq) m.lastIngestedSeq = rec.seq;
 					}
