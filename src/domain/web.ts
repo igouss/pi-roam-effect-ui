@@ -6,6 +6,7 @@
 import type { Contract, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Command from "effect/ui/Command";
@@ -144,9 +145,14 @@ type ErasedViewQuery = Query.StreamService<
 /** Memoized per-DomainThing query classes so calling `domainThingWeb` twice never collides on Query names. */
 const queryCache = new WeakMap<object, ReadonlyMap<string, ErasedViewQuery>>();
 
+/** Memoized per-(DomainThing, mode, optimistic) clients so repeated calls share identical Command & Query service tags. */
+const clientCache = new WeakMap<object, Map<string, unknown>>();
+
 /**
  * Derives fully wired Effect UI `queries`, `commands`, `subscriptions`, and a
  * nominally-typed `layer` for a `DomainThing` (zero `any` service erasure).
+ * Memoized per `(domainThing, mode, optimistic)` so calling `domainThingWeb`
+ * across sibling modules always yields identical Query and Command service identities.
  */
 export function domainThingWeb<
 	Agg extends DomainAggregateClass,
@@ -163,6 +169,13 @@ export function domainThingWeb<
 	const { name, aggregate, idField, viewMeta, commandMeta, events } = domainMetaOf(domainThing);
 	const mode = options?.mode ?? "queue";
 	const usePredict = options?.optimistic === "predict";
+	const cacheKey = `${mode}:${usePredict ? "predict" : "none"}`;
+
+	let variants = clientCache.get(domainThing);
+	const cachedClient = variants?.get(cacheKey);
+	if (cachedClient !== undefined) {
+		return cachedClient as DomainThingWebClient<Agg, Views, Events, IdField, Ticks, ThingName>;
+	}
 
 	// 1. Queries: memoized `Query.StreamService` per view streaming directly from `watchHold`.
 	let existingQueries = queryCache.get(domainThing);
@@ -239,7 +252,7 @@ export function domainThingWeb<
 												cmdInput,
 												String(thing),
 											);
-											return predicted !== undefined ? { ...snap, data: predicted } : snap;
+											return Option.isSome(predicted) ? { ...snap, data: predicted.value } : snap;
 										},
 									),
 								);
@@ -312,10 +325,18 @@ export function domainThingWeb<
 			: Layer.mergeAll(...(layers as [Layer.Layer<never, never, PiHost>, ...Layer.Layer<never, never, PiHost>[]]))
 	) as Layer.Layer<DomainThingWebServices<ThingName, Agg, Views>, never, PiHost>;
 
-	return {
+	const client = {
 		queries,
 		commands,
 		subscriptions,
 		layer,
 	} as unknown as DomainThingWebClient<Agg, Views, Events, IdField, Ticks, ThingName>;
+
+	if (variants === undefined) {
+		variants = new Map();
+		clientCache.set(domainThing, variants);
+	}
+	variants.set(cacheKey, client);
+
+	return client;
 }

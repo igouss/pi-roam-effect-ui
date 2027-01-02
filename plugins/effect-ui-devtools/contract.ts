@@ -80,15 +80,35 @@ export function selectPausedSession(
 export const InspectorControlKindSchema = Schema.Literals(["show-entry", "resume", "dispatch"]);
 export type InspectorControlKind = typeof InspectorControlKindSchema.Type;
 
-export const InspectorControlRequestSchema = Schema.Struct({
+export const ShowEntryControlRequestSchema = Schema.Struct({
 	id: Schema.String,
 	session: Schema.String,
-	kind: InspectorControlKindSchema,
-	seq: Schema.optional(Schema.Number),
-	instance: Schema.optional(Schema.Number),
-	messages: Schema.optional(Schema.Array(PiJsonValueSchema)),
+	kind: Schema.Literal("show-entry"),
+	seq: Schema.Number,
 	createdAt: Schema.Number,
 });
+
+export const ResumeControlRequestSchema = Schema.Struct({
+	id: Schema.String,
+	session: Schema.String,
+	kind: Schema.Literal("resume"),
+	createdAt: Schema.Number,
+});
+
+export const DispatchControlRequestSchema = Schema.Struct({
+	id: Schema.String,
+	session: Schema.String,
+	kind: Schema.Literal("dispatch"),
+	instance: Schema.Number,
+	messages: Schema.Array(PiJsonValueSchema),
+	createdAt: Schema.Number,
+});
+
+export const InspectorControlRequestSchema = Schema.Union([
+	ShowEntryControlRequestSchema,
+	ResumeControlRequestSchema,
+	DispatchControlRequestSchema,
+]);
 export type InspectorControlRequest = typeof InspectorControlRequestSchema.Type;
 
 export const InspectorControlResultSchema = Schema.Struct({
@@ -104,6 +124,70 @@ export type InspectorEntryFilter = typeof InspectorEntryFilterSchema.Type;
 
 export const InspectorPathSchema = Schema.Array(Schema.Union([Schema.String, Schema.Number]));
 export type InspectorPath = typeof InspectorPathSchema.Type;
+
+export const InspectorInstanceSchema = Schema.Struct({
+	instance: Schema.Number,
+	path: Schema.String,
+	component: Schema.String,
+	mounted: Schema.optional(Schema.Number),
+	unmounted: Schema.optional(Schema.Number),
+});
+export type InspectorInstance = typeof InspectorInstanceSchema.Type;
+
+export const InspectorReasonSchema = Schema.Literals([
+	"interrupt",
+	"switch",
+	"unmount",
+	"layer",
+	"self",
+	"ended",
+	"server",
+	"completed",
+	"closed",
+	"failed",
+	"ready",
+	"stopped",
+]);
+export type InspectorReason = typeof InspectorReasonSchema.Type;
+
+export const InspectorSummarySchema = Schema.Struct({
+	instance: Schema.Number,
+	path: Schema.String,
+	component: Schema.String,
+	mounted: Schema.optional(Schema.Number),
+	unmounted: Schema.optional(Schema.Number),
+	parent: Schema.optional(Schema.Number),
+	waiting: Schema.Number,
+	running: Schema.Number,
+	ended: Schema.Array(
+		Schema.Struct({
+			reason: InspectorReasonSchema,
+			count: Schema.Number,
+		}),
+	),
+	latest: Schema.optional(Schema.Number),
+	below: Schema.Struct({
+		instances: Schema.Number,
+		failing: Schema.Number,
+		running: Schema.Number,
+	}),
+});
+export type InspectorSummary = typeof InspectorSummarySchema.Type;
+
+export const InspectorLinkSchema = Schema.Struct({
+	rel: Schema.Literals(["causedBy", "issued", "source", "started"]),
+	seq: Schema.Number,
+	index: Schema.optional(Schema.Number),
+});
+export type InspectorLink = typeof InspectorLinkSchema.Type;
+
+export const InspectorChangeSchema = Schema.Struct({
+	kind: Schema.Literals(["changed", "added", "removed", "unknown"]),
+	path: InspectorPathSchema,
+	before: Schema.optional(PiJsonValueSchema),
+	after: Schema.optional(PiJsonValueSchema),
+});
+export type InspectorChange = typeof InspectorChangeSchema.Type;
 
 export const IngestWireBatchInputSchema = Schema.Struct({
 	session: Schema.String,
@@ -139,8 +223,8 @@ export type CountEntriesResult = typeof CountEntriesResultSchema.Type;
 
 export const GetChainResultSchema = Schema.Struct({
 	seq: Schema.Number,
-	back: Schema.Array(PiJsonValueSchema),
-	forward: Schema.Array(PiJsonValueSchema),
+	back: Schema.Array(InspectorLinkSchema),
+	forward: Schema.Array(InspectorLinkSchema),
 });
 export type GetChainResult = typeof GetChainResultSchema.Type;
 
@@ -173,13 +257,24 @@ export const FindInstancesInputSchema = Schema.Struct({
 	selector: Schema.String,
 });
 
-export const RequestControlInputSchema = Schema.Struct({
-	session: Schema.optional(Schema.String),
-	kind: InspectorControlKindSchema,
-	seq: Schema.optional(Schema.Number),
-	instance: Schema.optional(Schema.Number),
-	messages: Schema.optional(Schema.Array(PiJsonValueSchema)),
-});
+export const RequestControlInputSchema = Schema.Union([
+	Schema.Struct({
+		session: Schema.optional(Schema.String),
+		kind: Schema.Literal("show-entry"),
+		seq: Schema.Number,
+	}),
+	Schema.Struct({
+		session: Schema.optional(Schema.String),
+		kind: Schema.Literal("resume"),
+	}),
+	Schema.Struct({
+		session: Schema.optional(Schema.String),
+		kind: Schema.Literal("dispatch"),
+		instance: Schema.Number,
+		messages: Schema.Array(PiJsonValueSchema),
+	}),
+]);
+export type RequestControlInput = typeof RequestControlInputSchema.Type;
 
 export const ReportSessionMetaInputSchema = Schema.Struct({
 	session: Schema.String,
@@ -205,6 +300,9 @@ export const DEFAULT_INSPECTOR_CONFIG: InspectorConfig = {
 const AnyJsonPi = toPiSchema(PiJsonValueSchema);
 const AnyJsonArrayPi = toPiSchema(Schema.Array(PiJsonValueSchema));
 const SessionSummariesPi = toPiSchema(Schema.Array(InspectorSessionSummarySchema));
+const InspectorInstancesPi = toPiSchema(Schema.Array(InspectorInstanceSchema));
+const InspectorChangesPi = toPiSchema(Schema.Array(InspectorChangeSchema));
+const InspectorSummariesPi = toPiSchema(Schema.Array(InspectorSummarySchema));
 
 export const EffectUiInspector = effectUiDevtoolsPlugin.thing("inspector", {
 	version: 2,
@@ -221,14 +319,14 @@ export const EffectUiInspector = effectUiDevtoolsPlugin.thing("inspector", {
 		ingestWireBatch: method(toPiSchema(IngestWireBatchInputSchema), toPiSchema(IngestWireBatchResultSchema)),
 		clearSession: method(toPiSchema(RequiredSessionInputSchema), toPiSchema(OkResultSchema)),
 		listSessions: method(toPiSchema(EmptyInputSchema), SessionSummariesPi),
-		listInstances: method(toPiSchema(OptionalSessionInputSchema), AnyJsonArrayPi),
+		listInstances: method(toPiSchema(OptionalSessionInputSchema), InspectorInstancesPi),
 		listEntries: method(toPiSchema(ListEntriesInputSchema), AnyJsonArrayPi),
 		countEntries: method(toPiSchema(CountEntriesInputSchema), toPiSchema(CountEntriesResultSchema)),
 		getEntry: method(toPiSchema(GetEntryInputSchema), AnyJsonPi),
 		getChain: method(toPiSchema(GetChainInputSchema), toPiSchema(GetChainResultSchema)),
 		getState: method(toPiSchema(GetStateInputSchema), AnyJsonPi),
-		diffState: method(toPiSchema(DiffStateInputSchema), AnyJsonArrayPi),
-		findInstances: method(toPiSchema(FindInstancesInputSchema), AnyJsonPi),
+		diffState: method(toPiSchema(DiffStateInputSchema), InspectorChangesPi),
+		findInstances: method(toPiSchema(FindInstancesInputSchema), InspectorSummariesPi),
 		requestControl: method(toPiSchema(RequestControlInputSchema), toPiSchema(InspectorControlResultSchema)),
 		replyControlResult: method(toPiSchema(InspectorControlResultSchema), toPiSchema(OkResultSchema)),
 		reportSessionMeta: method(toPiSchema(ReportSessionMetaInputSchema), toPiSchema(OkResultSchema)),

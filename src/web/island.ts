@@ -43,7 +43,14 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { EffectUiHost } from "../../plugins/effect-ui/contract.web.ts";
-import { type HostTier, type HostTierServices, NOOP_CONTROLLABLES } from "./host-tier.ts";
+import {
+	type HostTier,
+	type HostTierServices,
+	NOOP_CONTROLLABLES,
+	PiConnectionAtom,
+	PiLanguageAtom,
+	PiThemeAtom,
+} from "./host-tier.ts";
 import { makePiPageService, PiPage } from "./page.ts";
 import { makePortalRegistry, type PortalEntry, PortalRegistry } from "./portal.ts";
 
@@ -199,6 +206,14 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 	useEffect(() => {
 		const container = containerRef.current;
 		if (container === null || tier === undefined) return;
+
+		// Mirror HostTier's live Pi Roam atoms into this bundle's local atom descriptors
+		// (0-cost no-op within the same bundle; zero globalThis state across bundles).
+		tier.bindBundleAtoms({
+			language: PiLanguageAtom,
+			theme: PiThemeAtom,
+			connection: PiConnectionAtom,
+		});
 
 		const piPage = makePiPageService(
 			host,

@@ -64,6 +64,7 @@ export {
 	foldViewEvents,
 	isDirectRejection,
 	predictDomainView,
+	type SyncDomainExecutionResult,
 	tryExecuteDomainCommandSync,
 } from "./execute.ts";
 export { type DefineDomainThingConfig, defineDomainThing } from "./thing.ts";

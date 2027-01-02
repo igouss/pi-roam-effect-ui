@@ -36,6 +36,7 @@ import {
 	executeDomainCommand,
 	foldViewEvents,
 	makeEventEnvelope,
+	type SyncDomainExecutionResult,
 	tryExecuteDomainCommandSync,
 } from "./execute.ts";
 import {
@@ -382,12 +383,8 @@ export function serveDomainThing<
 							`Invalid arguments for "${meta.cls.tag}": ${err instanceof Error ? err.message : String(err)}`,
 						);
 					}
-					type SyncAttempt =
-						| { readonly _tag: "NeedsAsync" }
-						| { readonly _tag: "Completed"; readonly result: DomainExecutionResult };
-
 					// Fast path: pure sync command directly inside `valueAt.update` (Documents.line!).
-					let syncAttempt: SyncAttempt = { _tag: "NeedsAsync" };
+					let syncAttempt: SyncDomainExecutionResult = { _tag: "NeedsAsync" };
 					await valueAt.update((current) => {
 						const syncResult = tryExecuteDomainCommandSync(
 							aggregate,
@@ -398,12 +395,8 @@ export function serveDomainThing<
 							thing,
 							nowUtc,
 						);
-						if (syncResult === undefined) {
-							syncAttempt = { _tag: "NeedsAsync" };
-							return current;
-						}
-						syncAttempt = { _tag: "Completed", result: syncResult };
-						if (syncResult._tag === "Rejected") return current;
+						syncAttempt = syncResult;
+						if (syncResult._tag !== "Accepted") return current;
 						return {
 							storeVersion: current.storeVersion,
 							version: syncResult.version,
@@ -413,9 +406,9 @@ export function serveDomainThing<
 					}, ctx);
 
 					// Slow path: Effectful/async command on bounded OCC retry loop.
-					const settledSync = syncAttempt as SyncAttempt;
+					const settledSync = syncAttempt as SyncDomainExecutionResult;
 					let outcome: DomainExecutionResult | undefined =
-						settledSync._tag === "Completed" ? settledSync.result : undefined;
+						settledSync._tag === "NeedsAsync" ? undefined : settledSync;
 					if (settledSync._tag === "NeedsAsync") {
 						const callInfo = toCallInfo(workspace, thing, ctx, nowUtc);
 						for (let attempt = 0; attempt < MAX_OCC_ATTEMPTS; attempt += 1) {

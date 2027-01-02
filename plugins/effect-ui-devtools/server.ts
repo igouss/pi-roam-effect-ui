@@ -317,7 +317,7 @@ export default defineFacet((host) => {
 
 				listInstances: async ({ session }) => {
 					const s = resolveSession(session);
-					return s.instances() as unknown as JsonValue[];
+					return s.instances();
 				},
 
 				listEntries: async ({ session, instance, filter, tag, after, limit }) => {
@@ -362,8 +362,8 @@ export default defineFacet((host) => {
 					const s = resolveSession(session);
 					return {
 						seq,
-						back: s.back(seq) as unknown as readonly JsonValue[],
-						forward: s.forward(seq) as unknown as readonly JsonValue[],
+						back: s.back(seq),
+						forward: s.forward(seq),
 					};
 				},
 
@@ -397,12 +397,17 @@ export default defineFacet((host) => {
 						}
 						beforeModel = (prev?.model as JsonValue | undefined) ?? null;
 					}
-					return Inspector.diff(beforeModel, afterModel) as unknown as JsonValue[];
+					return Inspector.diff(beforeModel, afterModel).map((change) => ({
+						kind: change.kind,
+						path: change.path,
+						...(change.before !== undefined ? { before: change.before as JsonValue } : {}),
+						...(change.after !== undefined ? { after: change.after as JsonValue } : {}),
+					}));
 				},
 
 				findInstances: async ({ session, selector }) => {
 					const s = resolveSession(session);
-					return s.find(selector) as unknown as JsonValue;
+					return s.find(selector);
 				},
 
 				requestControl: async (input, ctx) => {
@@ -426,15 +431,26 @@ export default defineFacet((host) => {
 					}
 
 					const id = uuidv7();
-					const req: InspectorControlRequest = {
-						id,
-						session: sessionId,
-						kind: input.kind,
-						...(input.seq !== undefined ? { seq: input.seq } : {}),
-						...(input.instance !== undefined ? { instance: input.instance } : {}),
-						...(input.messages !== undefined ? { messages: input.messages } : {}),
-						createdAt: Date.now(),
-					};
+					const createdAt = Date.now();
+					let req: InspectorControlRequest;
+					switch (input.kind) {
+						case "show-entry":
+							req = { id, session: sessionId, kind: "show-entry", seq: input.seq, createdAt };
+							break;
+						case "resume":
+							req = { id, session: sessionId, kind: "resume", createdAt };
+							break;
+						case "dispatch":
+							req = {
+								id,
+								session: sessionId,
+								kind: "dispatch",
+								instance: input.instance,
+								messages: input.messages,
+								createdAt,
+							};
+							break;
+					}
 
 					const reply = await runChordEffect(
 						ctx,
@@ -459,7 +475,7 @@ export default defineFacet((host) => {
 
 					if (reply.ok) {
 						const m = ensureMeta(sessionId);
-						if (input.kind === "show-entry" && input.seq !== undefined) m.pausedAtSeq = input.seq;
+						if (input.kind === "show-entry") m.pausedAtSeq = input.seq;
 						if (input.kind === "resume") m.pausedAtSeq = null;
 						broadcastState();
 					}

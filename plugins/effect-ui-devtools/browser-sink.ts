@@ -375,13 +375,8 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 		try {
 			if (req.kind === "show-entry") {
-				const targetSeq = req.seq;
-				if (typeof targetSeq !== "number") {
-					await reply(false, undefined, "show-entry requires numeric seq");
-					return;
-				}
-				const paused = await pauseIslandAt(target, targetSeq);
-				await reply(true, { pausedRoots: paused, seq: targetSeq });
+				const paused = await pauseIslandAt(target, req.seq);
+				await reply(true, { pausedRoots: paused, seq: req.seq });
 				return;
 			}
 
@@ -396,32 +391,26 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					await reply(false, undefined, "Dispatch is disabled in Effect UI Inspector settings.");
 					return;
 				}
-				const instanceId = req.instance;
-				const messages = req.messages ?? [];
-				if (typeof instanceId !== "number") {
-					await reply(false, undefined, "dispatch requires numeric instance id");
-					return;
-				}
 				let dispatched = 0;
 				for (const root of target.controllables) {
-					const inst = root.instance(instanceId);
+					const inst = root.instance(req.instance);
 					if (inst === undefined) continue;
-					for (const msg of messages) {
+					for (const msg of req.messages) {
 						await Effect.runPromise(inst.dispatch(msg));
 						dispatched += 1;
 					}
 					break;
 				}
-				if (dispatched === 0 && messages.length > 0) {
-					await reply(false, undefined, `Instance ${String(instanceId)} is not mounted in "${req.session}".`);
+				if (dispatched === 0 && req.messages.length > 0) {
+					await reply(false, undefined, `Instance ${String(req.instance)} is not mounted in "${req.session}".`);
 					return;
 				}
 				await reply(true, { dispatched });
 				return;
 			}
 
-			const _exhaustive: never = req.kind;
-			await reply(false, undefined, `Unsupported control request kind "${String(_exhaustive)}"`);
+			const _exhaustive: never = req;
+			await reply(false, undefined, `Unsupported control request "${String(_exhaustive)}"`);
 		} catch (err) {
 			await reply(false, undefined, err instanceof Error ? err.message : String(err));
 		}

@@ -16,6 +16,8 @@ import {
 	type PiRoamPrincipal,
 	type Reference,
 	type RefState,
+	reportError,
+	reportWarning,
 	type TickName,
 	ticksOf,
 	type Watchable,
@@ -26,6 +28,8 @@ import * as ContextTag from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import type * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import type * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -48,6 +52,77 @@ export class PiHost extends ContextTag.Service<PiHost, Host<PiRoamPrincipal>>()(
 export class CurrentChordCtx extends ContextTag.Service<CurrentChordCtx, Context>()(
 	"igouss.effect-ui/CurrentChordCtx",
 ) {}
+
+/**
+ * Extracts the authenticated `PiRoamPrincipal` from the active `CurrentChordCtx`
+ * (present when running inside a Chord server method, job, or worker `chord(...)`
+ * scope; `Option.none()` for unauthenticated background contexts).
+ */
+export const currentPrincipal: Effect.Effect<Option.Option<PiRoamPrincipal>, never, CurrentChordCtx> =
+	Effect.gen(function* () {
+		const ctx = yield* CurrentChordCtx;
+		const principal = (ctx as { readonly principal?: PiRoamPrincipal }).principal;
+		return principal !== undefined ? Option.some(principal) : Option.none();
+	});
+
+/**
+ * Like `currentPrincipal`, but fails with `ChordUnavailableError` when no
+ * authenticated `PiRoamPrincipal` is present on `CurrentChordCtx`.
+ */
+export const requirePrincipal: Effect.Effect<PiRoamPrincipal, ChordUnavailableError, CurrentChordCtx> =
+	Effect.flatMap(
+		currentPrincipal,
+		Option.match({
+			onNone: () =>
+				Effect.fail(
+					new ChordUnavailableError({
+						message: "No authenticated Pi Roam principal on CurrentChordCtx",
+					}),
+				),
+			onSome: Effect.succeed,
+		}),
+	);
+
+function formatLogMessage(message: unknown): string {
+	const parts = Array.isArray(message) ? message : [message];
+	return parts
+		.map((part) => (typeof part === "string" ? part : part instanceof Error ? part.message : String(part)))
+		.join(" ");
+}
+
+/**
+ * Effect `Logger` routing `Warn` logs to Pi Roam's `reportWarning` and
+ * `Error`/`Fatal` logs to `reportError`, propagating `CurrentChordCtx` from the
+ * logging fiber when available.
+ */
+export const PiLogger: Logger.Logger<unknown, void> = Logger.make((options) => {
+	const ctx = Option.getOrElse(
+		ContextTag.getOption(options.fiber.context, CurrentChordCtx),
+		() => BACKGROUND_CONTEXT,
+	);
+	if (options.logLevel === "Warn") {
+		reportWarning(formatLogMessage(options.message), ctx);
+		return;
+	}
+	if (options.logLevel === "Error" || options.logLevel === "Fatal") {
+		const msg = formatLogMessage(options.message);
+		if (options.cause.reasons.length === 0) {
+			reportError("effect", msg, ctx);
+		} else {
+			reportError(msg, Cause.squash(options.cause), ctx);
+		}
+	}
+});
+
+/** Builds an Effect `Layer` installing `PiLogger` (replaces default console logger unless `mergeWithExisting: true`). */
+export function makePiLoggerLayer(options?: {
+	readonly mergeWithExisting?: boolean | undefined;
+}): Layer.Layer<never> {
+	return Logger.layer([PiLogger], { mergeWithExisting: options?.mergeWithExisting ?? false });
+}
+
+/** Default Effect `Layer` routing `Effect.logWarning` / `Effect.logError` to Pi Roam's report sink. */
+export const PiLoggerLayer: Layer.Layer<never> = makePiLoggerLayer();
 
 type MembersOf<R> = Omit<R, "state" | "release" | "retry" | "granted">;
 

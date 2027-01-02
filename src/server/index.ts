@@ -15,9 +15,25 @@ import {
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import { CurrentChordCtx, runChordEffect } from "../chord/bridge.ts";
+import {
+	CurrentChordCtx,
+	currentPrincipal,
+	makePiLoggerLayer,
+	PiLogger,
+	PiLoggerLayer,
+	requirePrincipal,
+	runChordEffect,
+} from "../chord/bridge.ts";
 
-export { CurrentChordCtx, runChordEffect };
+export {
+	CurrentChordCtx,
+	currentPrincipal,
+	makePiLoggerLayer,
+	PiLogger,
+	PiLoggerLayer,
+	requirePrincipal,
+	runChordEffect,
+};
 
 /** Handle to an Effect `ManagedRuntime` whose lifetime is owned by a Chord host object. */
 export interface EffectRuntimeHandle<R> {

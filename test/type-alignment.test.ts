@@ -6,11 +6,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT,
+	checkValue,
 	type Context,
+	createHost,
+	FALLBACK_THEMES,
 	type FacetHost,
 	type FacetSelf,
 	type IdOf,
 	int,
+	type Language,
 	method,
 	nul,
 	obj,
@@ -18,30 +22,46 @@ import {
 	plugin,
 	Server,
 	str,
+	type Theme,
 	type ThingKind,
 	viewer,
+	type ConnectionState,
 } from "@earendil-works/pi-roam/v1";
 import { BoltIcon, type ThingViewProps } from "@earendil-works/pi-roam/v1/web";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
+import * as Inspector from "@effect/ui-devtools/Inspector";
 import * as ContextTag from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import * as Html from "effect/ui/html/Html";
 import type { ComponentType } from "react";
 import { SmokeDoc } from "../examples/smoke-consumer/contract.ts";
 import { SmokeDocScreen, SmokeDocSettings, SmokeDocStatus, smokeWeb } from "../examples/smoke-consumer/web.ts";
 import {
+	InspectorChangeSchema,
+	InspectorControlRequestSchema,
+	InspectorInstanceSchema,
+	InspectorLinkSchema,
+	InspectorSummarySchema,
+	RequestControlInputSchema,
+} from "../plugins/effect-ui-devtools/contract.ts";
+import {
 	type ChordFailedError,
 	type ChordUnavailableError,
 	callHold,
+	currentPrincipal,
 	makeChordCommand,
 	makeChordQuery,
 	matchChordQuery,
 	type MethodArgsOf,
 	type MethodResultOf,
+	PiLoggerLayer,
+	requirePrincipal,
 	runChordEffect,
 	watchHold,
 } from "../src/chord/index.ts";
@@ -56,7 +76,9 @@ import {
 	type DomainCommandClass,
 	type DomainViewClass,
 	Event,
+	predictDomainView,
 	Rejection,
+	tryExecuteDomainCommandSync,
 	View,
 } from "../src/domain/index.ts";
 import { serveDomainThing } from "../src/domain/server.ts";
@@ -68,7 +90,11 @@ import { makeDomainTestHarness } from "../src/testing/index.ts";
 import {
 	type ComponentPropsOf,
 	type ComponentRequirementsOf,
+	createHostTier,
 	effectView,
+	PiConnectionAtom,
+	PiLanguageAtom,
+	PiThemeAtom,
 	type PortalRegistry,
 	reactPortal,
 } from "../src/web/index.ts";
@@ -479,6 +505,183 @@ describe("Type alignment & runtime contract conformance", () => {
 
 		for (const bad of [undefined, Number.NaN, Number.POSITIVE_INFINITY, () => {}, Symbol("x"), new Date()]) {
 			assert.throws(() => decode(bad), `Expected PiJsonValueSchema to reject ${String(bad)}`);
+		}
+	});
+
+	it("enforces discriminated InspectorControlRequest / RequestControlInput schemas and typed Inspector wire schemas", () => {
+		const reqPi = toPiSchema(InspectorControlRequestSchema);
+		const inputPi = toPiSchema(RequestControlInputSchema);
+
+		// Valid discriminated variants pass Chord wire validation
+		assert.equal(
+			checkValue(reqPi, { id: "r1", session: "s1", kind: "show-entry", seq: 5, createdAt: 1 }),
+			undefined,
+		);
+		assert.equal(
+			checkValue(reqPi, { id: "r2", session: "s1", kind: "resume", createdAt: 1 }),
+			undefined,
+		);
+		assert.equal(
+			checkValue(reqPi, { id: "r3", session: "s1", kind: "dispatch", instance: 0, messages: [{ _tag: "Ping" }], createdAt: 1 }),
+			undefined,
+		);
+
+		// Missing required variant fields fail Chord wire validation
+		assert.notEqual(
+			checkValue(reqPi, { id: "bad1", session: "s1", kind: "show-entry", createdAt: 1 }),
+			undefined,
+		);
+		assert.notEqual(
+			checkValue(reqPi, { id: "bad2", session: "s1", kind: "dispatch", createdAt: 1 }),
+			undefined,
+		);
+		assert.notEqual(
+			checkValue(inputPi, { kind: "show-entry" }),
+			undefined,
+		);
+		assert.equal(
+			checkValue(inputPi, { kind: "resume" }),
+			undefined,
+		);
+
+		// Typed Inspector output schemas validate real @effect/ui-devtools outputs
+		const diffPi = toPiSchema(Schema.Array(InspectorChangeSchema));
+		const diff = Inspector.diff({ count: 1, title: "a" }, { count: 2, title: "a", extra: true });
+		assert.equal(checkValue(diffPi, diff), undefined);
+
+		const instancePi = toPiSchema(InspectorInstanceSchema);
+		assert.equal(
+			checkValue(instancePi, { instance: 0, path: "/Root", component: "Root", mounted: 1 }),
+			undefined,
+		);
+		const linkPi = toPiSchema(InspectorLinkSchema);
+		assert.equal(checkValue(linkPi, { rel: "issued", seq: 3, index: 0 }), undefined);
+		const summaryPi = toPiSchema(InspectorSummarySchema);
+		assert.equal(
+			checkValue(summaryPi, {
+				instance: 0,
+				path: "/Root",
+				component: "Root",
+				waiting: 0,
+				running: 1,
+				ended: [{ reason: "ended", count: 2 }],
+				below: { instances: 0, failing: 0, running: 0 },
+			}),
+			undefined,
+		);
+	});
+
+	it("bridges currentPrincipal, requirePrincipal, and PiLoggerLayer over CurrentChordCtx", async () => {
+		const anon = await runChordEffect(BACKGROUND_CONTEXT, currentPrincipal);
+		assert.equal(Option.isNone(anon), true);
+
+		await assert.rejects(
+			() => runChordEffect(BACKGROUND_CONTEXT, requirePrincipal),
+			(err: unknown) => (err as { readonly _tag?: string })._tag === "ChordUnavailableError",
+		);
+
+		const fakePrincipal: PiRoamPrincipal = { kind: "server" };
+		const authCtx = { ...BACKGROUND_CONTEXT, principal: fakePrincipal } as Context;
+		const authed = await runChordEffect(authCtx, requirePrincipal);
+		assert.deepEqual(authed, fakePrincipal);
+
+		// PiLoggerLayer routes Warn/Error logs cleanly without throwing
+		await runChordEffect(
+			authCtx,
+			Effect.gen(function* () {
+				yield* Effect.logInfo("ignored info");
+				yield* Effect.logWarning("aligned warning");
+				yield* Effect.logError("aligned error");
+			}).pipe(Effect.provide(PiLoggerLayer)),
+		);
+	});
+
+	it("memoizes domainThingWeb commands/queries/layer per (thing, mode, optimistic) and uses explicit NeedsAsync/Option results", () => {
+		const a = domainThingWeb(SmokeDoc, { optimistic: "predict" });
+		const b = domainThingWeb(SmokeDoc, { optimistic: "predict" });
+		const c = domainThingWeb(SmokeDoc, { mode: "switch", optimistic: false });
+
+		assert.equal(a, b);
+		assert.equal(a.commands.ConfigureSmokeDoc, b.commands.ConfigureSmokeDoc);
+		assert.equal(a.queries.doc, c.queries.doc);
+		assert.notEqual(a, c);
+
+		// tryExecuteDomainCommandSync returns explicit { _tag: "NeedsAsync" } for Effectful decide
+		const asyncAgg: DomainAggregateClass = {
+			aggregateName: "AsyncTest",
+			definition: {
+				id: Schema.String,
+				state: Schema.Struct({ n: Schema.Int }),
+				initial: { n: 0 },
+				decide: {
+					DoAsync: () => Effect.succeed([]),
+				},
+				evolve: {},
+			},
+		};
+		const fakeCmd = class DoAsync {
+			static readonly tag = "DoAsync";
+			static readonly events = [];
+			static readonly rejects = [];
+			static readonly reply = undefined;
+			readonly _tag = "DoAsync";
+		};
+		const syncRes = tryExecuteDomainCommandSync(
+			asyncAgg,
+			{},
+			{ storeVersion: 1, version: 0, state: { n: 0 }, views: {} },
+			fakeCmd as unknown as DomainCommandClass,
+			new fakeCmd(),
+			"s1",
+			1_750_000_000_000,
+		);
+		assert.equal(syncRes._tag, "NeedsAsync");
+
+		// predictDomainView returns Option.none() for Effectful commands
+		const predNone = predictDomainView(
+			asyncAgg,
+			{ viewName: "AsyncView", definition: { initial: { n: 0 }, evolve: {} } },
+			{ n: 0 },
+			fakeCmd as unknown as DomainCommandClass,
+			{},
+			"s1",
+		);
+		assert.equal(Option.isNone(predNone), true);
+	});
+
+	it("mirrors Pi Roam atoms across distinct bundles via HostTier.bindBundleAtoms with zero globalThis state", async () => {
+		const host = createHost<PiRoamPrincipal>({ principal: { kind: "server" }, onError: () => {} });
+		const tier = createHostTier(host);
+		try {
+			const foreignLang = Atom.make<Language | undefined>(undefined).pipe(Atom.keepAlive);
+			const foreignTheme = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
+			const foreignConn = Atom.make<ConnectionState>("connected").pipe(Atom.keepAlive);
+
+			tier.atomRegistry.set(PiThemeAtom, FALLBACK_THEMES.dark);
+			tier.atomRegistry.set(PiConnectionAtom, "waiting");
+
+			tier.bindBundleAtoms({
+				language: foreignLang,
+				theme: foreignTheme,
+				connection: foreignConn,
+			});
+
+			// Immediate sync on bind (including language followed from the host)
+			assert.equal(tier.atomRegistry.get(foreignTheme).mode, "dark");
+			assert.equal(tier.atomRegistry.get(foreignConn), "waiting");
+			assert.equal(tier.atomRegistry.get(foreignLang), tier.atomRegistry.get(PiLanguageAtom));
+
+			// Live mirroring on subsequent updates
+			tier.atomRegistry.set(PiThemeAtom, FALLBACK_THEMES.light);
+			tier.atomRegistry.set(PiConnectionAtom, "connected");
+			assert.equal(tier.atomRegistry.get(foreignTheme).mode, "light");
+			assert.equal(tier.atomRegistry.get(foreignConn), "connected");
+
+			// Confirm zero globalThis atom registry key exists
+			assert.equal((globalThis as Record<PropertyKey, unknown>)[Symbol.for("igouss.effect-ui/atoms/v1")], undefined);
+		} finally {
+			await tier.dispose();
+			await host.close(BACKGROUND_CONTEXT);
 		}
 	});
 });

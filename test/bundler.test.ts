@@ -158,12 +158,17 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 				);
 			}
 
-			// 4c. Zero `Scope.makeUnsafe` / `DateTime.makeUnsafe` anywhere; the only allowed
-			//     Effect `*Unsafe` calls are the 3 Stream.callback Queue sink primitives in `src/chord/bridge.ts`.
+			// 4c. Zero `Scope.makeUnsafe` / `DateTime.makeUnsafe` / `globalThis[Symbol.for(...)]` anywhere;
+			//     the only allowed Effect `*Unsafe` calls are the 3 Stream.callback Queue sink primitives in `src/chord/bridge.ts`.
 			assert.equal(
 				/\b(?:Scope|DateTime)\.makeUnsafe\s*\(/.test(codeOnly),
 				false,
 				`${f}: Scope.makeUnsafe / DateTime.makeUnsafe is forbidden; use Scope.make / ManagedRuntime / DateTime.make`,
+			);
+			assert.equal(
+				/\bglobalThis\s*(?:\[|as\s+Record)/.test(codeOnly),
+				false,
+				`${f}: globalThis mutable singleton storage is forbidden; use HostTier.bindBundleAtoms`,
 			);
 			if (f !== "src/chord/bridge.ts") {
 				assert.equal(

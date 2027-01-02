@@ -36,15 +36,30 @@ import type * as ManagedRuntime from "effect/ManagedRuntime";
 import type * as Schema from "effect/Schema";
 import {
 	CurrentChordCtx,
+	currentPrincipal,
 	getMethodMember,
 	getStateMember,
 	type MethodArgsOf,
 	type MethodNameOf,
 	type MethodResultOf,
+	makePiLoggerLayer,
+	PiLogger,
+	PiLoggerLayer,
+	requirePrincipal,
 	runChordEffect,
 	type StateNameOf,
 	type StateValueOf,
 } from "../chord/bridge.ts";
+
+export {
+	CurrentChordCtx,
+	currentPrincipal,
+	makePiLoggerLayer,
+	PiLogger,
+	PiLoggerLayer,
+	requirePrincipal,
+	runChordEffect,
+};
 import { formatChordError } from "../chord/errors.ts";
 import { toPiSchema } from "../schema.ts";
 

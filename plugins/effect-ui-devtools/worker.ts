@@ -18,8 +18,11 @@ import {
 	GetChainResultSchema,
 	GetEntryInputSchema,
 	GetStateInputSchema,
+	InspectorChangeSchema,
 	InspectorControlResultSchema,
+	InspectorInstanceSchema,
 	InspectorSessionSummarySchema,
+	InspectorSummarySchema,
 	ListEntriesInputSchema,
 	OptionalSessionInputSchema,
 } from "./contract.ts";
@@ -41,7 +44,7 @@ export default defineFacet((_host, self) => {
 				name: "list-instances",
 				description: "List mounted and historical Effect UI component instances in a session.",
 				input: OptionalSessionInputSchema,
-				output: AnyJsonArray,
+				output: Schema.Array(InspectorInstanceSchema),
 				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "listInstances", input),
 			}),
 			defineEffectTool({
@@ -83,14 +86,14 @@ export default defineFacet((_host, self) => {
 				name: "diff-state",
 				description: "Compute the Model diff at timeline entry seq (against its previous entry or `from`).",
 				input: DiffStateInputSchema,
-				output: AnyJsonArray,
+				output: Schema.Array(InspectorChangeSchema),
 				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "diffState", input),
 			}),
 			defineEffectTool({
 				name: "find-instances",
 				description: "Find Effect UI component instances matching a name or path substring.",
 				input: FindInstancesInputSchema,
-				output: PiJsonValueSchema,
+				output: Schema.Array(InspectorSummarySchema),
 				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "findInstances", input),
 			}),
 			defineEffectTool({

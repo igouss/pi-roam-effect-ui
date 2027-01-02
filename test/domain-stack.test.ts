@@ -2,6 +2,7 @@
 // `EffectUiInspector` server/worker integration suite.
 
 import assert from "node:assert/strict";
+import * as Option from "effect/Option";
 import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT,
@@ -143,7 +144,8 @@ describe("Domain test harness & optimistic prediction", () => {
 			{ docId: "thing-test", enabled: false },
 			"thing-test",
 		);
-		assert.deepEqual(predicted, { title: "Updated", enabled: false, notes: "Saved" });
+		assert.equal(Option.isSome(predicted), true);
+		assert.deepEqual(Option.getOrUndefined(predicted), { title: "Updated", enabled: false, notes: "Saved" });
 	});
 });
 

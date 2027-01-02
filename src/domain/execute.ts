@@ -204,10 +204,12 @@ function applyEventsAndInvariants(
 	};
 }
 
+export type SyncDomainExecutionResult = DomainExecutionResult | { readonly _tag: "NeedsAsync" };
+
 /**
  * Attempts purely synchronous command execution (zero fibers, runs directly
  * inside Chord's `valueHandle.update` on `Documents.line`).
- * Returns `undefined` when `decide` or any `transition` returns an `Effect`.
+ * Returns `{ _tag: "NeedsAsync" }` when `decide` or any `transition` returns an `Effect`.
  */
 export function tryExecuteDomainCommandSync(
 	aggregate: DomainAggregateClass,
@@ -217,7 +219,7 @@ export function tryExecuteDomainCommandSync(
 	cmdInstance: unknown,
 	streamId: string,
 	nowUtc: number,
-): DomainExecutionResult | undefined {
+): SyncDomainExecutionResult {
 	const decide = aggregate.definition.decide?.[cmd.tag];
 	if (decide === undefined) {
 		throw new Error(`Aggregate "${aggregate.aggregateName}" has no decide handler for "${cmd.tag}"`);
@@ -228,7 +230,7 @@ export function tryExecuteDomainCommandSync(
 	if (isDirectRejection(raw, cmd)) {
 		return { _tag: "Rejected", rejection: raw };
 	}
-	if (Effect.isEffect(raw)) return undefined;
+	if (Effect.isEffect(raw)) return { _tag: "NeedsAsync" };
 
 	const events = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
 	const accepted = applyEventsAndInvariants(
@@ -253,7 +255,7 @@ export function tryExecuteDomainCommandSync(
 		for (const [trName, predicate] of Object.entries(transitions)) {
 			if (predicate === undefined) continue;
 			const res = invokeHandler(predicate, step);
-			if (Effect.isEffect(res)) return undefined;
+			if (Effect.isEffect(res)) return { _tag: "NeedsAsync" };
 			if (res === false) {
 				throw new Error(`Transition "${trName}" violated after "${cmd.tag}"`);
 			}
@@ -349,7 +351,7 @@ export function executeDomainCommand<R = never>(
  * Pure ~25-line optimistic view predictor for `domainThingWeb(..., { optimistic: "predict" })`.
  * Runs a pure synchronous `decide` against the current view state (when view and
  * aggregate share state shape) and folds emitted events via `View.evolve`.
- * Returns `undefined` when `decide` rejects, throws, or requires Effects.
+ * Returns `Option.none()` when `decide` rejects, throws, or requires Effects.
  */
 export function predictDomainView(
 	aggregate: DomainAggregateClass,
@@ -358,18 +360,18 @@ export function predictDomainView(
 	cmd: DomainCommandClass,
 	cmdArgs: Record<string, unknown>,
 	streamId: string,
-): unknown | undefined {
+): Option.Option<unknown> {
 	const decide = aggregate.definition.decide?.[cmd.tag];
-	if (decide === undefined) return undefined;
+	if (decide === undefined) return Option.none();
 	try {
 		const cmdInstance = new cmd(cmdArgs);
 		const nowUtc = Date.now();
 		const decideCtx = makeDecideContext(aggregate, streamId, 0, nowUtc);
 		const raw = invokeHandler(decide, currentView, cmdInstance, decideCtx);
-		if (isDirectRejection(raw, cmd) || Effect.isEffect(raw)) return undefined;
+		if (isDirectRejection(raw, cmd) || Effect.isEffect(raw)) return Option.none();
 		const events = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
-		return foldViewEvents(aggregate, view, currentView, events, streamId, 0, nowUtc);
+		return Option.some(foldViewEvents(aggregate, view, currentView, events, streamId, 0, nowUtc));
 	} catch {
-		return undefined;
+		return Option.none();
 	}
 }

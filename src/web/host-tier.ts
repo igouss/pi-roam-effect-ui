@@ -37,60 +37,38 @@ import * as Query from "effect/ui/Query";
 import * as UiAtom from "effect/ui/UiAtom";
 import { DEFAULT_CHORD_TTL, isExpectedTeardownError, PiHost } from "../chord/index.ts";
 
-const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
-
-interface GlobalPiAtomPair<Name extends string, T> {
-	readonly atom: Atom.Writable<T>;
-	readonly shared: UiAtom.Shared<Name, T>;
+/** Bundle-local `Atom.Writable` handles for Pi Roam's 3 reactive page signals. */
+export interface PiHostAtoms {
+	readonly language: Atom.Writable<Language | undefined>;
+	readonly theme: Atom.Writable<Theme>;
+	readonly connection: Atom.Writable<ConnectionState>;
 }
 
-interface GlobalPiAtomStore {
-	language?: GlobalPiAtomPair<"pi.language", Language | undefined>;
-	theme?: GlobalPiAtomPair<"pi.theme", Theme>;
-	connection?: GlobalPiAtomPair<"pi.connection", ConnectionState>;
-}
+/** Active Pi Roam language (`undefined` until loaded). */
+export const PiLanguageAtom: Atom.Writable<Language | undefined> = Atom.make<Language | undefined>(undefined).pipe(
+	Atom.keepAlive,
+);
+export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = UiAtom.share(PiLanguageAtom, {
+	name: "pi.language",
+});
 
-/**
- * Creates or retrieves a cross-bundle singleton `Atom.Writable` + `UiAtom.Shared` pair.
- * Because Chord bundles each plugin's `web.ts` separately, module-level `Atom.make`
- * would diverge across plugins; routing all shared Pi atoms through this helper
- * makes cross-bundle atom divergence unrepresentable.
- */
-function defineGlobalPiAtom<const Name extends string, T>(
-	slot: keyof GlobalPiAtomStore,
-	name: Name,
-	initial: T,
-): GlobalPiAtomPair<Name, T> {
-	const g = globalThis as Record<PropertyKey, unknown>;
-	let store = g[GLOBAL_ATOMS_KEY] as GlobalPiAtomStore | undefined;
-	if (store === undefined) {
-		store = Object.create(null) as GlobalPiAtomStore;
-		g[GLOBAL_ATOMS_KEY] = store;
-	}
-	const existing = store[slot] as GlobalPiAtomPair<Name, T> | undefined;
-	if (existing !== undefined) return existing;
-	const atom = Atom.make<T>(initial).pipe(Atom.keepAlive);
-	const shared = UiAtom.share(atom, { name });
-	const pair: GlobalPiAtomPair<Name, T> = { atom, shared };
-	(store as Record<keyof GlobalPiAtomStore, unknown>)[slot] = pair;
-	return pair;
-}
+/** Active Pi Roam theme. */
+export const PiThemeAtom: Atom.Writable<Theme> = Atom.make<Theme>(FALLBACK_THEMES.light).pipe(Atom.keepAlive);
+export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = UiAtom.share(PiThemeAtom, { name: "pi.theme" });
 
-const piLanguagePair = defineGlobalPiAtom<"pi.language", Language | undefined>("language", "pi.language", undefined);
-const piThemePair = defineGlobalPiAtom<"pi.theme", Theme>("theme", "pi.theme", FALLBACK_THEMES.light);
-const piConnectionPair = defineGlobalPiAtom<"pi.connection", ConnectionState>("connection", "pi.connection", "connected");
+/** Active Pi Roam server connection state (also drives `Query.Connectivity`). */
+export const PiConnectionAtom: Atom.Writable<ConnectionState> = Atom.make<ConnectionState>("connected").pipe(
+	Atom.keepAlive,
+);
+export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = UiAtom.share(PiConnectionAtom, {
+	name: "pi.connection",
+});
 
-/** Active Pi Roam language (`undefined` until loaded). Singleton across Chord web bundles. */
-export const PiLanguageAtom: Atom.Writable<Language | undefined> = piLanguagePair.atom;
-export const PiLanguage: UiAtom.Shared<"pi.language", Language | undefined> = piLanguagePair.shared;
-
-/** Active Pi Roam theme. Singleton across Chord web bundles. */
-export const PiThemeAtom: Atom.Writable<Theme> = piThemePair.atom;
-export const PiTheme: UiAtom.Shared<"pi.theme", Theme> = piThemePair.shared;
-
-/** Active Pi Roam server connection state (also drives `Query.Connectivity`). Singleton across Chord web bundles. */
-export const PiConnectionAtom: Atom.Writable<ConnectionState> = piConnectionPair.atom;
-export const PiConnection: UiAtom.Shared<"pi.connection", ConnectionState> = piConnectionPair.shared;
+const localPiAtoms: PiHostAtoms = {
+	language: PiLanguageAtom,
+	theme: PiThemeAtom,
+	connection: PiConnectionAtom,
+};
 
 /** Formats a Chord `MessageData` in `language`, falling back to its key. */
 export function formatMessage(message: MessageData, language: Language | undefined): string {
@@ -378,6 +356,14 @@ export interface HostTier {
 	readonly queryCache: ContextTag.Service.Shape<typeof Query.Cache>;
 	/** Raw shared `Query.Connectivity` signal wired to Pi Roam's `PageConnection`. */
 	readonly connectivity: Query.Signal;
+	/** Primary Pi Roam atoms owned by this `HostTier`. */
+	readonly atoms: PiHostAtoms;
+	/**
+	 * Mirrors this tier's live Pi Roam signals into another plugin bundle's local
+	 * `PiLanguageAtom`/`PiThemeAtom`/`PiConnectionAtom` inside `atomRegistry`
+	 * (no-op within the same bundle; zero `globalThis` state).
+	 */
+	readonly bindBundleAtoms: (target: PiHostAtoms) => void;
 	readonly debugSlot: DebugSinkSlot;
 	readonly layer: Layer.Layer<HostTierServices>;
 	readonly setDebugSinks: (sinks: readonly EffectUiDebugSink[]) => void;
@@ -540,6 +526,33 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		debugSlot.setSinks(liveSinks);
 	};
 
+	const boundBundleTargets = new WeakSet<Atom.Writable<Theme>>();
+	const bindBundleAtoms = (target: PiHostAtoms): void => {
+		if (ac.signal.aborted) return;
+		if (target.theme === localPiAtoms.theme) return;
+		if (boundBundleTargets.has(target.theme)) return;
+		boundBundleTargets.add(target.theme);
+
+		atomRegistry.set(target.language, atomRegistry.get(localPiAtoms.language));
+		atomRegistry.set(target.theme, atomRegistry.get(localPiAtoms.theme));
+		atomRegistry.set(target.connection, atomRegistry.get(localPiAtoms.connection));
+
+		const unsubLang = atomRegistry.subscribe(localPiAtoms.language, (v) => {
+			if (!ac.signal.aborted) atomRegistry.set(target.language, v);
+		});
+		const unsubTheme = atomRegistry.subscribe(localPiAtoms.theme, (v) => {
+			if (!ac.signal.aborted) atomRegistry.set(target.theme, v);
+		});
+		const unsubConn = atomRegistry.subscribe(localPiAtoms.connection, (v) => {
+			if (!ac.signal.aborted) atomRegistry.set(target.connection, v);
+		});
+		registerStop("bundleAtoms", () => {
+			unsubLang();
+			unsubTheme();
+			unsubConn();
+		});
+	};
+
 	const dispose = async (): Promise<void> => {
 		if (ac.signal.aborted) return;
 		ac.abort();
@@ -561,6 +574,8 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		reactivity,
 		queryCache,
 		connectivity,
+		atoms: localPiAtoms,
+		bindBundleAtoms,
 		debugSlot,
 		layer,
 		setDebugSinks: (sinks) => debugSlot.setSinks(sinks),
