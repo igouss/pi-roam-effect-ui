@@ -39,7 +39,8 @@
 				"./lint/no-parked-effect-never.grit",
 				"./lint/no-raw-browser-host-mount.grit",
 				"./lint/no-legacy-cargo-cult.grit",
-				"./lint/no-devtools-csp-bypass.grit"
+				"./lint/no-devtools-csp-bypass.grit",
+				"./lint/no-effect-ui-pitfalls.grit"
 			],
 			"linter": {
 				"rules": {

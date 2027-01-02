@@ -362,8 +362,10 @@ export interface HostTier {
 	 * Mirrors this tier's live Pi Roam signals into another plugin bundle's local
 	 * `PiLanguageAtom`/`PiThemeAtom`/`PiConnectionAtom` inside `atomRegistry`
 	 * (no-op within the same bundle; zero `globalThis` state).
+	 * Returns an idempotent ref-counted release function that unsubscribes once
+	 * the last island from that bundle unmounts.
 	 */
-	readonly bindBundleAtoms: (target: PiHostAtoms) => void;
+	readonly bindBundleAtoms: (target: PiHostAtoms) => () => void;
 	readonly debugSlot: DebugSinkSlot;
 	readonly layer: Layer.Layer<HostTierServices>;
 	readonly setDebugSinks: (sinks: readonly EffectUiDebugSink[]) => void;
@@ -526,36 +528,61 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		debugSlot.setSinks(liveSinks);
 	};
 
-	const boundBundleTargets = new WeakSet<Atom.Writable<Theme>>();
-	const bindBundleAtoms = (target: PiHostAtoms): void => {
-		if (ac.signal.aborted) return;
-		if (target.theme === localPiAtoms.theme) return;
-		if (boundBundleTargets.has(target.theme)) return;
-		boundBundleTargets.add(target.theme);
+	const boundBundleEntries = new Map<
+		Atom.Writable<Theme>,
+		{ count: number; readonly unsub: () => void }
+	>();
+	const bindBundleAtoms = (target: PiHostAtoms): (() => void) => {
+		if (ac.signal.aborted || target.theme === localPiAtoms.theme) {
+			return () => {};
+		}
+		let entry = boundBundleEntries.get(target.theme);
+		if (entry === undefined) {
+			atomRegistry.set(target.language, atomRegistry.get(localPiAtoms.language));
+			atomRegistry.set(target.theme, atomRegistry.get(localPiAtoms.theme));
+			atomRegistry.set(target.connection, atomRegistry.get(localPiAtoms.connection));
 
-		atomRegistry.set(target.language, atomRegistry.get(localPiAtoms.language));
-		atomRegistry.set(target.theme, atomRegistry.get(localPiAtoms.theme));
-		atomRegistry.set(target.connection, atomRegistry.get(localPiAtoms.connection));
-
-		const unsubLang = atomRegistry.subscribe(localPiAtoms.language, (v) => {
-			if (!ac.signal.aborted) atomRegistry.set(target.language, v);
-		});
-		const unsubTheme = atomRegistry.subscribe(localPiAtoms.theme, (v) => {
-			if (!ac.signal.aborted) atomRegistry.set(target.theme, v);
-		});
-		const unsubConn = atomRegistry.subscribe(localPiAtoms.connection, (v) => {
-			if (!ac.signal.aborted) atomRegistry.set(target.connection, v);
-		});
-		registerStop("bundleAtoms", () => {
-			unsubLang();
-			unsubTheme();
-			unsubConn();
-		});
+			const unsubLang = atomRegistry.subscribe(localPiAtoms.language, (v) => {
+				if (!ac.signal.aborted) atomRegistry.set(target.language, v);
+			});
+			const unsubTheme = atomRegistry.subscribe(localPiAtoms.theme, (v) => {
+				if (!ac.signal.aborted) atomRegistry.set(target.theme, v);
+			});
+			const unsubConn = atomRegistry.subscribe(localPiAtoms.connection, (v) => {
+				if (!ac.signal.aborted) atomRegistry.set(target.connection, v);
+			});
+			entry = {
+				count: 0,
+				unsub: () => {
+					unsubLang();
+					unsubTheme();
+					unsubConn();
+				},
+			};
+			boundBundleEntries.set(target.theme, entry);
+		}
+		entry.count += 1;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			const current = boundBundleEntries.get(target.theme);
+			if (current === undefined) return;
+			current.count -= 1;
+			if (current.count <= 0) {
+				boundBundleEntries.delete(target.theme);
+				runSinkSafe("bundleAtoms stop failed", current.unsub);
+			}
+		};
 	};
 
 	const dispose = async (): Promise<void> => {
 		if (ac.signal.aborted) return;
 		ac.abort();
+		for (const entry of boundBundleEntries.values()) {
+			runSinkSafe("bundleAtoms stop failed", entry.unsub);
+		}
+		boundBundleEntries.clear();
 		for (const { label, stop } of stops.splice(0, stops.length)) {
 			runSinkSafe(`${label} stop failed`, stop);
 		}

@@ -62,6 +62,8 @@
             "domain"
             "examples"
             "lint"
+            "scripts"
+            ".agents"
             "biome.json"
             "tsconfig.json"
             "flake.nix"

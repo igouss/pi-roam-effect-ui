@@ -23,6 +23,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -216,8 +217,9 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 		// Mirror HostTier's live Pi Roam atoms into this bundle's local atom descriptors
 		// (0-cost no-op within the same bundle; zero globalThis state across bundles).
 		// Guard against host/consumer bundle skew before `igouss.effect-ui` is reloaded.
+		let releaseBundleAtoms: (() => void) | undefined;
 		if (typeof tier.bindBundleAtoms === "function") {
-			tier.bindBundleAtoms({
+			releaseBundleAtoms = tier.bindBundleAtoms({
 				language: PiLanguageAtom,
 				theme: PiThemeAtom,
 				connection: PiConnectionAtom,
@@ -273,6 +275,7 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 				return lifecycle._tag !== "Disposed";
 			},
 			record: (entry) => {
+				if (lifecycle._tag === "Disposed") return;
 				delegateLog?.record(entry);
 				if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
 					const squashed = Cause.squash(entry.cause);
@@ -280,7 +283,7 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 						const label = entry.component.definition.name || componentName;
 						reportError(`effect-ui: ${label} (${entry._tag})`, squashed, BACKGROUND_CONTEXT);
 					}
-					if (lifecycle._tag !== "Disposed" && (entry._tag === "LayerFailed" || entry.instance === 0)) {
+					if (entry._tag === "LayerFailed" || entry.instance === 0) {
 						const errObj =
 							squashed instanceof Error ? squashed : new Error(formatChordError(squashed));
 						setMountError(errObj);
@@ -318,7 +321,7 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 			);
 		}
 
-		void Effect.runPromise(
+		const mountFiber = Effect.runFork(
 			Effect.gen(function* () {
 				const scope = yield* Scope.make();
 				if (lifecycle._tag === "Disposed") {
@@ -333,9 +336,13 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 				unknown,
 				never
 			>,
-		)
-			.then((res) => {
-				if (lifecycle._tag === "Disposed" || res === undefined) return;
+		);
+
+		mountFiber.addObserver((exit) => {
+			if (lifecycle._tag === "Disposed") return;
+			if (Exit.isSuccess(exit)) {
+				const res = exit.value;
+				if (res === undefined) return;
 				lifecycle = { _tag: "Mounted", scope: res.scope, root: res.mounted };
 				rootRef.current = res.mounted;
 				try {
@@ -343,13 +350,14 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 				} catch (err) {
 					reportError(`effect-ui: ${componentName} setProps failed`, err, BACKGROUND_CONTEXT);
 				}
-			})
-			.catch((err) => {
-				if (lifecycle._tag === "Disposed") return;
-				const errorObj = err instanceof Error ? err : new Error(String(err));
-				reportError(`effect-ui: ${componentName} mountEffect failed`, err, BACKGROUND_CONTEXT);
-				setMountError(errorObj);
-			});
+				return;
+			}
+			if (Cause.hasInterruptsOnly(exit.cause)) return;
+			const squashed = Cause.squash(exit.cause);
+			const errorObj = squashed instanceof Error ? squashed : new Error(String(squashed));
+			reportError(`effect-ui: ${componentName} mountEffect failed`, squashed, BACKGROUND_CONTEXT);
+			setMountError(errorObj);
+		});
 
 		return () => {
 			const prev = lifecycle;
@@ -357,17 +365,20 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 			if (prev._tag === "Mounted" && rootRef.current === prev.root) {
 				rootRef.current = undefined;
 			}
-			if (prev._tag === "Scoping" || prev._tag === "Mounted") {
-				void Effect.runPromise(Scope.close(prev.scope, Exit.void))
-					.catch((err) => {
-						reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
-					})
-					.finally(() => {
-						islandDebug?.dispose();
-					});
-			} else {
-				islandDebug?.dispose();
-			}
+			const teardown = Effect.gen(function* () {
+				yield* Fiber.interrupt(mountFiber);
+				if (prev._tag === "Scoping" || prev._tag === "Mounted") {
+					yield* Scope.close(prev.scope, Exit.void);
+				}
+			});
+			void Effect.runPromise(teardown)
+				.catch((err) => {
+					reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
+				})
+				.finally(() => {
+					islandDebug?.dispose();
+					releaseBundleAtoms?.();
+				});
 		};
 	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);
 

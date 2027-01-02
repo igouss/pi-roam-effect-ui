@@ -249,6 +249,7 @@ export function serveDomainThing<
 	// `implement` runs per `(thing, caller)`, so cross-caller push events fan out
 	// through a facet-level registry cleaned up in each caller attempt's `self.open/close`.
 	const eventFanout = new Map<ThingId, Set<(channel: string, payload: unknown) => void>>();
+	const pendingInitialViews = new Map<ThingId, Record<string, JsonValue>>();
 	const broadcastDomainEvent = (thing: ThingId, channel: string, payload: unknown) => {
 		const targets = eventFanout.get(thing);
 		if (targets === undefined) return;
@@ -291,6 +292,9 @@ export function serveDomainThing<
 			}
 			const initial = buildInitialSnapshot(meta, thing, input as Input["Type"]);
 			await storeValue.start(thing, initial, ctx);
+			if (options?.rowFacts !== undefined) {
+				pendingInitialViews.set(thing, initial.views);
+			}
 		},
 
 		made: async ({ workspace, thing, input }, ctx) => {
@@ -302,12 +306,15 @@ export function serveDomainThing<
 				);
 			}
 			if (options?.rowFacts !== undefined) {
-				const initial = buildInitialSnapshot(meta, thing, input as Input["Type"]);
-				await publishRowFacts(workspace, thing, initial.views, ctx);
+				const initialViews =
+					pendingInitialViews.get(thing) ?? buildInitialSnapshot(meta, thing, input as Input["Type"]).views;
+				pendingInitialViews.delete(thing);
+				await publishRowFacts(workspace, thing, initialViews, ctx);
 			}
 		},
 
 		deleted: async (thing, ctx) => {
+			pendingInitialViews.delete(thing);
 			if (options?.onDeleted !== undefined) {
 				await runOptionalHook(ctx, options.onDeleted({ thing }), runtime);
 			}

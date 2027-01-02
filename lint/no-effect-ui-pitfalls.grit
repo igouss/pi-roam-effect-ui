@@ -1,0 +1,12 @@
+language js
+
+or {
+	`$el.on("input", ($ev) => $body)` as $match where {
+		$body <: contains `$ev.target.value`,
+		register_diagnostic(span=$match, message="Effect UI InputPayload exposes ev.value directly, not ev.target.value.", severity="error")
+	},
+	`$el.on("change", ($ev) => $body)` as $match where {
+		$body <: contains `$ev.target.value`,
+		register_diagnostic(span=$match, message="Effect UI InputPayload exposes ev.value directly, not ev.target.value.", severity="error")
+	}
+}

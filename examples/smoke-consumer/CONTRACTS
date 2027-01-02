@@ -1,0 +1,14 @@
+@cc [owner:igouss,label:architecture] effect-ui-pure-ts-views
+All plugin UI views MUST be authored in pure `.ts` with Effect 4.2 UI (`effect/ui/html/Html`)
+and direct Effect subpath imports. Zero `.tsx` files, zero React imports in consumer web
+facets, and zero root barrel imports (`effect`, `effect/ui/kit`, `@effect/ui-devtools/DevTools`).
+
+@cc [owner:igouss,label:verification] effect-ui-root-island-mount-test
+Every starter plugin MUST include a root `EffectIsland` mount test with `reads: { theme: PiTheme }`
+so AtomRegistry / HostTier wiring is verified before `apply` — never rely solely on headless
+`HtmlScene` tests of child views.
+
+@cc [owner:igouss,label:verification] effect-ui-proof-claim-boundary
+Static checks (`tsc`, `check-fitness.mjs`, `npm test`, `pi-roam plugin check .`) prove
+`static` + `mocked-unit` scope only. Live runtime mounting MUST be verified post-`apply`
+via `pi__control__plugins__errors` (0 new errors) and `igouss.effect-ui-devtools` (`LayerReady`).

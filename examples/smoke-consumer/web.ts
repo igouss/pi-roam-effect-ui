@@ -11,6 +11,7 @@ import { type DomainCommandFailure, domainThingWeb } from "../../src/domain/web.
 import {
 	effectView,
 	matchChordQuery,
+	PiTheme,
 	PiThingIdSchema,
 	PiWorkspaceIdSchema,
 	reactPortal,
@@ -225,6 +226,9 @@ export const SmokeDocScreen = Html.component({
 		toggle: SaveState,
 	}),
 	message: ScreenMessage,
+	reads: {
+		theme: PiTheme,
+	},
 	queries: {
 		doc: {
 			query: smokeWeb.queries.doc,
@@ -266,7 +270,11 @@ export const SmokeDocScreen = Html.component({
 				const noteMatches =
 					model.filter.trim().length === 0 ||
 					snap.data.notes.toLowerCase().includes(model.filter.trim().toLowerCase());
-				return h.div.class("eui-card eui-stack").attr("data-selectable", "").children(
+				return h.div
+					.class("eui-card eui-stack")
+					.attr("data-selectable", "")
+					.attr("data-theme", h.reads.theme.mode)
+					.children(
 					h.div.class("eui-row").attr("data-justify", "between").children(
 						h.div.class("eui-row").children(
 							Bolt(h, {}),
