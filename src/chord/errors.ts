@@ -103,14 +103,19 @@ export class ChordFailedError extends Schema.TaggedError<ChordFailedError>()(
 
 export type ChordErrorValue = ChordUnavailableError | ChordFailedError;
 
-// Actual `ChordErrorCode` values representing denial, revocation, absence, or reload/version unavailability.
-const UNAVAILABLE_CODES: ReadonlySet<ChordErrorCode> = new Set<ChordErrorCode>([
-	"forbidden",
-	"gone",
-	"unavailable",
-	"not_ready",
-	"contract_mismatch",
-]);
+// Exhaustive classification of every `ChordErrorCode`: adding a new code to Chord
+// fails `tsc` here instead of silently falling through to `ChordFailedError`.
+const CHORD_CODE_KIND: Readonly<Record<ChordErrorCode, "unavailable" | "failed">> = {
+	forbidden: "unavailable",
+	gone: "unavailable",
+	unavailable: "unavailable",
+	not_ready: "unavailable",
+	contract_mismatch: "unavailable",
+	invalid: "failed",
+	released: "failed",
+	too_large: "failed",
+	aborted: "failed",
+};
 
 const extractErrorCode = (error: unknown): string | undefined => {
 	if (isChordError(error)) return error.code;
@@ -144,7 +149,7 @@ export function toChordError(error: unknown): ChordErrorValue {
 	}
 	const i18n = extractMessageData(error);
 	const message = formatChordError(error);
-	if (isChordError(error) && UNAVAILABLE_CODES.has(error.code)) {
+	if (isChordError(error) && CHORD_CODE_KIND[error.code] === "unavailable") {
 		return new ChordUnavailableError({ message, ...(i18n !== undefined ? { i18n } : {}) });
 	}
 	const code = extractErrorCode(error);

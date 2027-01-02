@@ -22,6 +22,8 @@ import {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
+import { InspectorConfigSchema } from "../plugins/effect-ui-devtools/contract.ts";
+import { StoredDomainSnapshotSchema } from "../src/domain/types.ts";
 import {
 	fromPiSchema,
 	PiEpochMsSchema,
@@ -216,5 +218,45 @@ describe("Schema conformance — Chord snapshot.js & pi-schema checkValue parity
 			assert.deepEqual(reWrapped, origin, `${name} fresh fromPiSchema round-trip mismatch`);
 			assertContractFingerprint(`rt-${name.toLowerCase()}`, effectSchema);
 		}
+	});
+
+	it("locks persisted thingValue JSON schemas against silent wire drift without a version bump", () => {
+		// Changing either compiled JSON schema below breaks existing SQLite `thingValue` rows
+		// unless `version` is bumped (or greenfield DBs are reset). Update deliberately.
+		assert.deepEqual(toPiSchema(StoredDomainSnapshotSchema), {
+			type: "object",
+			properties: {
+				storeVersion: {
+					type: "integer",
+					minimum: -9007199254740991,
+					maximum: 9007199254740991,
+				},
+				version: {
+					type: "integer",
+					minimum: -9007199254740991,
+					maximum: 9007199254740991,
+				},
+				state: {},
+				views: {
+					type: "object",
+					patternProperties: {
+						"^.*$": {},
+					},
+				},
+			},
+			required: ["storeVersion", "version", "state", "views"],
+			additionalProperties: false,
+		});
+
+		assert.deepEqual(toPiSchema(InspectorConfigSchema), {
+			type: "object",
+			properties: {
+				recordingEnabled: { type: "boolean" },
+				streamingEnabled: { type: "boolean" },
+				dispatchAllowed: { type: "boolean" },
+			},
+			required: ["recordingEnabled", "streamingEnabled", "dispatchAllowed"],
+			additionalProperties: false,
+		});
 	});
 });

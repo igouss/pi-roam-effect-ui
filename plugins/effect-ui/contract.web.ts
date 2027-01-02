@@ -20,7 +20,7 @@ export type {
 /** Chord Web Registry serving the singleton page-wide `HostTierProvider` for `igouss.effect-ui`. */
 export const EffectUiHost = effectUiPlugin.registry<HostTierProvider, HostTierProvider | undefined>(
 	"host-tier",
-	{ version: 3 },
+	{ version: 4 },
 );
 
 /**

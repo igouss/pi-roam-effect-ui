@@ -7,6 +7,9 @@ import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT,
 	checkValue,
+	ChordError,
+	type ChordErrorCode,
+	type ConnectionState,
 	type Context,
 	createHost,
 	FALLBACK_THEMES,
@@ -25,7 +28,6 @@ import {
 	type Theme,
 	type ThingKind,
 	viewer,
-	type ConnectionState,
 } from "@earendil-works/pi-roam/v1";
 import { BoltIcon, type ThingViewProps } from "@earendil-works/pi-roam/v1/web";
 import type { SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -42,6 +44,7 @@ import * as Html from "effect/ui/html/Html";
 import type { ComponentType } from "react";
 import { SmokeDoc } from "../examples/smoke-consumer/contract.ts";
 import { SmokeDocScreen, SmokeDocSettings, SmokeDocStatus, smokeWeb } from "../examples/smoke-consumer/web.ts";
+import { EffectUiHost } from "../plugins/effect-ui/contract.web.ts";
 import {
 	InspectorChangeSchema,
 	InspectorControlRequestSchema,
@@ -51,8 +54,8 @@ import {
 	RequestControlInputSchema,
 } from "../plugins/effect-ui-devtools/contract.ts";
 import {
-	type ChordFailedError,
-	type ChordUnavailableError,
+	ChordFailedError,
+	ChordUnavailableError,
 	callHold,
 	currentPrincipal,
 	makeChordCommand,
@@ -63,6 +66,7 @@ import {
 	PiLoggerLayer,
 	requirePrincipal,
 	runChordEffect,
+	toChordError,
 	watchHold,
 } from "../src/chord/index.ts";
 import {
@@ -682,6 +686,62 @@ describe("Type alignment & runtime contract conformance", () => {
 		} finally {
 			await tier.dispose();
 			await host.close(BACKGROUND_CONTEXT);
+		}
+	});
+
+	it("locks HostTier runtime shape to EffectUiHost.version so cross-bundle skew is unrepresentable", async () => {
+		const host = createHost<PiRoamPrincipal>({ principal: { kind: "server" }, onError: () => {} });
+		const tier = createHostTier(host);
+		try {
+			// If you add, remove, or rename ANY key on HostTier, you MUST bump
+			// `EffectUiHost` version in `plugins/effect-ui/contract.web.ts` and update this lock.
+			assert.equal(EffectUiHost.version, 4);
+			assert.deepEqual(Object.keys(tier).sort(), [
+				"atomRegistry",
+				"atoms",
+				"bindBundleAtoms",
+				"connectivity",
+				"debugSlot",
+				"dispose",
+				"host",
+				"layer",
+				"queryCache",
+				"reactivity",
+				"setDebugSinkFactories",
+				"setDebugSinks",
+			]);
+		} finally {
+			await tier.dispose();
+			await host.close(BACKGROUND_CONTEXT);
+		}
+	});
+
+	it("exhaustively classifies every ChordErrorCode into ChordUnavailableError or ChordFailedError", () => {
+		const cases: Readonly<Record<ChordErrorCode, "unavailable" | "failed">> = {
+			forbidden: "unavailable",
+			gone: "unavailable",
+			unavailable: "unavailable",
+			not_ready: "unavailable",
+			contract_mismatch: "unavailable",
+			invalid: "failed",
+			released: "failed",
+			too_large: "failed",
+			aborted: "failed",
+		};
+		for (const [code, expected] of Object.entries(cases) as ReadonlyArray<
+			readonly [ChordErrorCode, "unavailable" | "failed"]
+		>) {
+			const err =
+				code === "invalid"
+					? new ChordError({ code: "invalid", reason: "args", message: `test ${code}` })
+					: new ChordError({ code, message: `test ${code}` } as ConstructorParameters<typeof ChordError>[0]);
+			const mapped = toChordError(err);
+			if (expected === "unavailable") {
+				assert.ok(mapped instanceof ChordUnavailableError, `expected ${code} -> ChordUnavailableError`);
+			} else {
+				assert.ok(mapped instanceof ChordFailedError, `expected ${code} -> ChordFailedError`);
+				assert.equal(mapped.code, code);
+			}
 		}
 	});
 });
