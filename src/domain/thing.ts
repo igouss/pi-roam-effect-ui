@@ -231,7 +231,7 @@ export function defineDomainThing<
 	for (const [viewKey, viewCls] of Object.entries(config.views)) {
 		initialViews[viewKey] = viewCls.definition.initial as JsonValue;
 	}
-	const storeVersion = config.storeVersion ?? 1;
+	const storeVersion = config.storeVersion ?? 2;
 	const emptySnapshot: StoredDomainSnapshot = {
 		storeVersion,
 		version: 0,
@@ -243,12 +243,32 @@ export function defineDomainThing<
 		version: storeVersion,
 		schema: toPiSchema(StoredDomainSnapshotSchema) as PiSchema<StoredDomainSnapshot>,
 		empty: emptySnapshot,
-		...(config.migrateStore !== undefined
-			? {
-					migrate: (old: JsonValue, from: number) =>
-						config.migrateStore!(old, from) as StoredDomainSnapshot,
-				}
-			: {}),
+		migrate: (old: JsonValue, from: number): StoredDomainSnapshot => {
+			if (config.migrateStore !== undefined) {
+				return config.migrateStore(old, from) as StoredDomainSnapshot;
+			}
+			// v1 used `unknown()` with the same `{ storeVersion, version, state, views }` JSON shape;
+			// v2 typed it with `StoredDomainSnapshotSchema`. Upgrade v1 snapshots in-place.
+			if (
+				typeof old === "object" &&
+				old !== null &&
+				!Array.isArray(old) &&
+				typeof (old as Record<string, unknown>).version === "number" &&
+				"state" in old &&
+				typeof (old as Record<string, unknown>).views === "object" &&
+				(old as Record<string, unknown>).views !== null &&
+				!Array.isArray((old as Record<string, unknown>).views)
+			) {
+				const rec = old as Record<string, JsonValue>;
+				return {
+					storeVersion,
+					version: rec.version as number,
+					state: rec.state as JsonValue,
+					views: rec.views as Record<string, JsonValue>,
+				};
+			}
+			return emptySnapshot;
+		},
 	});
 
 	const domain: DomainThingMeta<Agg, Views, Input, Events, IdField, keyof Ticks & string, Name> = {

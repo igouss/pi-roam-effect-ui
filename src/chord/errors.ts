@@ -103,8 +103,14 @@ export class ChordFailedError extends Schema.TaggedError<ChordFailedError>()(
 
 export type ChordErrorValue = ChordUnavailableError | ChordFailedError;
 
-// Actual `ChordErrorCode` values representing denial, revocation, or absence.
-const UNAVAILABLE_CODES: ReadonlySet<ChordErrorCode> = new Set<ChordErrorCode>(["forbidden", "gone"]);
+// Actual `ChordErrorCode` values representing denial, revocation, absence, or reload/version unavailability.
+const UNAVAILABLE_CODES: ReadonlySet<ChordErrorCode> = new Set<ChordErrorCode>([
+	"forbidden",
+	"gone",
+	"unavailable",
+	"not_ready",
+	"contract_mismatch",
+]);
 
 const extractErrorCode = (error: unknown): string | undefined => {
 	if (isChordError(error)) return error.code;

@@ -3,7 +3,13 @@
 // `PiSettings`, `requestForm`, `ToolCards`, etc. — pure `.ts`, zero JSX, zero
 // consumer `react` imports, React 19 `<StrictMode>` safe.
 
-import { BACKGROUND_CONTEXT, type Host, type PiRoamPrincipal, reportError } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	type Host,
+	type PiRoamPrincipal,
+	reportError,
+	reportWarning,
+} from "@earendil-works/pi-roam/v1";
 import {
 	type Command as PiCommand,
 	type CommandResult,
@@ -209,11 +215,19 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 
 		// Mirror HostTier's live Pi Roam atoms into this bundle's local atom descriptors
 		// (0-cost no-op within the same bundle; zero globalThis state across bundles).
-		tier.bindBundleAtoms({
-			language: PiLanguageAtom,
-			theme: PiThemeAtom,
-			connection: PiConnectionAtom,
-		});
+		// Guard against host/consumer bundle skew before `igouss.effect-ui` is reloaded.
+		if (typeof tier.bindBundleAtoms === "function") {
+			tier.bindBundleAtoms({
+				language: PiLanguageAtom,
+				theme: PiThemeAtom,
+				connection: PiConnectionAtom,
+			});
+		} else {
+			reportWarning(
+				"igouss.effect-ui: HostTier is missing bindBundleAtoms (plugin/bundle version skew — run Apply to reload igouss.effect-ui)",
+				BACKGROUND_CONTEXT,
+			);
+		}
 
 		const piPage = makePiPageService(
 			host,
