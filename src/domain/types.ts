@@ -19,7 +19,21 @@ import type {
 import * as ContextTag from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { PiPersonIdSchema, PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
+import { PiJsonValueSchema, PiPersonIdSchema, PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
+
+/** Persisted SQLite snapshot shape for `defineDomainThing` (`ThingValue`-compatible strict JSON). */
+export const StoredDomainSnapshotSchema = Schema.Struct({
+	storeVersion: Schema.Int,
+	version: Schema.Int,
+	state: PiJsonValueSchema,
+	views: Schema.Record(Schema.String, PiJsonValueSchema),
+});
+export type StoredDomainSnapshot = {
+	storeVersion: number;
+	version: number;
+	state: JsonValue;
+	views: { [key: string]: JsonValue };
+};
 
 /** Caller metadata available inside aggregate `decide` and `transitions` handlers. */
 export const ThingCallInfoSchema = Schema.Struct({
@@ -317,7 +331,7 @@ export interface DomainThingMeta<
 	readonly tickNames: ReadonlyArray<Ticks>;
 	readonly storeVersion: number;
 	readonly migrateStore?: ((raw: unknown, fromVersion: number) => unknown) | undefined;
-	readonly storeValue: ThingValue<ThingKind, JsonValue>;
+	readonly storeValue: ThingValue<ThingKind, StoredDomainSnapshot>;
 	readonly eventDecls: Readonly<Record<string, EventDeclaration<PiSchema>>>;
 }
 

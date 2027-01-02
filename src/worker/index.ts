@@ -36,6 +36,8 @@ import type * as ManagedRuntime from "effect/ManagedRuntime";
 import type * as Schema from "effect/Schema";
 import {
 	CurrentChordCtx,
+	getMethodMember,
+	getStateMember,
 	type MethodArgsOf,
 	type MethodNameOf,
 	type MethodResultOf,
@@ -228,16 +230,14 @@ export function callWorkerThingMethod<
 ): Effect.Effect<MethodResultOf<K["contract"], M>, Error | ChordError | PluginError, PiWorker> {
 	const [args, options] = rest;
 	return withWorkerThing(kind, objects, target, async (ref, ctx) => {
-		const fn = (ref as unknown as Readonly<Record<string, unknown>>)[methodName];
-		if (typeof fn !== "function") {
+		const fn = getMethodMember(ref, methodName);
+		if (fn === undefined) {
 			throw forbidden(
 				options?.deniedMessage ??
 					formatMissingMemberPermission(kind, "Method", methodName),
 			);
 		}
-		return args === undefined
-			? (fn as (c: typeof ctx) => Promise<MethodResultOf<K["contract"], M>>)(ctx)
-			: (fn as (a: unknown, c: typeof ctx) => Promise<MethodResultOf<K["contract"], M>>)(args, ctx);
+		return args === undefined ? fn(ctx) : fn(args, ctx);
 	});
 }
 
@@ -256,16 +256,14 @@ export function readWorkerThingState<
 	options?: { readonly deniedMessage?: string | undefined },
 ): Effect.Effect<StateValueOf<K["contract"], S>, Error | ChordError | PluginError, PiWorker> {
 	return withWorkerThing(kind, objects, target, async (ref) => {
-		const member = (ref as unknown as Readonly<Record<string, { readonly value: unknown } | undefined>>)[
-			stateName
-		];
+		const member = getStateMember(ref, stateName);
 		if (member === undefined) {
 			throw forbidden(
 				options?.deniedMessage ??
 					formatMissingMemberPermission(kind, "State", stateName),
 			);
 		}
-		return member.value as StateValueOf<K["contract"], S>;
+		return member.value;
 	});
 }
 

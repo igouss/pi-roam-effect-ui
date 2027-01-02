@@ -25,6 +25,10 @@ export interface EffectRuntimeHandle<R> {
 	readonly run: <A, E>(ctx: Context, effect: Effect.Effect<A, E, R | CurrentChordCtx>) => Promise<A>;
 }
 
+type RuntimeState<R> =
+	| { readonly _tag: "Closed" }
+	| { readonly _tag: "Open"; readonly runtime: ManagedRuntime.ManagedRuntime<R, never> };
+
 /**
  * Hosts a `ManagedRuntime` inside a single Chord `contribute(...)` object so
  * layers open with the facet and dispose cleanly on unload or plugin reload.
@@ -34,7 +38,7 @@ export function effectRuntime<R>(
 	name: string,
 	layer: Layer.Layer<R, never, never>,
 ): EffectRuntimeHandle<R> {
-	let current: ManagedRuntime.ManagedRuntime<R, never> | undefined;
+	let state: RuntimeState<R> = { _tag: "Closed" };
 
 	contribute(host, name, (self) => {
 		self.open(
@@ -51,24 +55,26 @@ export function effectRuntime<R>(
 					await rt.dispose();
 					throw err;
 				}
-				current = rt;
+				state = { _tag: "Open", runtime: rt };
 				return rt;
 			},
 			async (rt) => {
-				if (current === rt) current = undefined;
+				if (state._tag === "Open" && state.runtime === rt) {
+					state = { _tag: "Closed" };
+				}
 				await rt.dispose();
 			},
 		);
 	});
 
 	const get = (): ManagedRuntime.ManagedRuntime<R, never> => {
-		if (current === undefined) {
+		if (state._tag !== "Open") {
 			throw new ChordError({
 				code: "not_ready",
 				message: `effectRuntime("${name}"): runtime is not open`,
 			});
 		}
-		return current;
+		return state.runtime;
 	};
 
 	return {

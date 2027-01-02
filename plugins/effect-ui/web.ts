@@ -32,14 +32,15 @@ export default defineFacet((host, self) => {
 
 	contribute(host, effectUiPlugin.id("runtime"), (runtimeSelf) => {
 		const tiers = new Map<Host<PiRoamPrincipal>, HostTier>();
-		let currentFactories: readonly EffectUiDebugSinkFactory[] = [];
+		const sinksReg = runtimeSelf.registry(EffectUiDebugSinks);
+		const readFactories = (): readonly EffectUiDebugSinkFactory[] => sinksReg.value ?? [];
 
 		const provider: HostTierProvider = {
 			tierFor: (pageHost) => {
 				let tier = tiers.get(pageHost);
 				if (tier === undefined) {
 					tier = createHostTier(pageHost);
-					tier.setDebugSinkFactories(currentFactories);
+					tier.setDebugSinkFactories(readFactories());
 					tiers.set(pageHost, tier);
 				}
 				return tier;
@@ -47,20 +48,17 @@ export default defineFacet((host, self) => {
 		};
 
 		const applyFactories = (next: readonly EffectUiDebugSinkFactory[]) => {
-			currentFactories = next;
 			for (const tier of tiers.values()) {
 				tier.setDebugSinkFactories(next);
 			}
 		};
 
-		const sinksReg = runtimeSelf.registry(EffectUiDebugSinks);
-
 		runtimeSelf.open(
 			async () => {
 				const ac = new AbortController();
 				const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
-				let stopWatch: (() => void) | undefined;
-				applyFactories(sinksReg.value ?? []);
+				const stops: Array<() => void> = [];
+				applyFactories(readFactories());
 				void sinksReg
 					.watch(ctx)
 					.then((handle) => {
@@ -69,7 +67,7 @@ export default defineFacet((host, self) => {
 							return;
 						}
 						applyFactories(handle.value ?? []);
-						stopWatch = () => void handle.stop();
+						stops.push(() => void handle.stop());
 						handle.start(async (call) => {
 							if (ac.signal.aborted) return;
 							if (call.kind === "value") {
@@ -88,7 +86,7 @@ export default defineFacet((host, self) => {
 				return {
 					stop: async () => {
 						ac.abort();
-						stopWatch?.();
+						for (const stop of stops.splice(0, stops.length)) stop();
 						const all = [...tiers.values()];
 						tiers.clear();
 						const results = await Promise.allSettled(all.map((t) => t.dispose()));

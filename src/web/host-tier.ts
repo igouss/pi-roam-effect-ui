@@ -399,6 +399,15 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 	const debugSlot = createDebugSinkSlot();
 	const ac = new AbortController();
 	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
+	const stops: Array<{ readonly label: string; readonly stop: () => void }> = [];
+
+	const registerStop = (label: string, stop: () => void) => {
+		if (ac.signal.aborted) {
+			runSinkSafe(`${label} stop failed`, stop);
+			return;
+		}
+		stops.push({ label, stop });
+	};
 
 	const reportAmbientFailure = (what: string, err: unknown) => {
 		if (isExpectedTeardownError(err, ac.signal)) return;
@@ -418,7 +427,6 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		typeof globalThis.navigator !== "undefined" && Array.isArray(globalThis.navigator.languages)
 			? globalThis.navigator.languages
 			: ["en"];
-	let langStop: (() => void) | undefined;
 	void followActiveLanguage(
 		host,
 		preferred,
@@ -432,19 +440,12 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		},
 		ctx,
 	)
-		.then((follower) => {
-			if (ac.signal.aborted) {
-				follower.stop();
-				return;
-			}
-			langStop = () => follower.stop();
-		})
+		.then((follower) => registerStop("followActiveLanguage", () => follower.stop()))
 		.catch((err) => reportAmbientFailure("followActiveLanguage failed", err));
 
 	// 2. Follow Pi Roam's active theme -> `PiThemeAtom`.
 	const prefersDark =
 		typeof globalThis.matchMedia === "function" && globalThis.matchMedia("(prefers-color-scheme: dark)").matches;
-	let themeStop: (() => void) | undefined;
 	void followActiveTheme(
 		host,
 		prefersDark ? "dark" : "light",
@@ -453,17 +454,10 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		},
 		ctx,
 	)
-		.then((follower) => {
-			if (ac.signal.aborted) {
-				follower.stop();
-				return;
-			}
-			themeStop = () => follower.stop();
-		})
+		.then((follower) => registerStop("followActiveTheme", () => follower.stop()))
 		.catch((err) => reportAmbientFailure("followActiveTheme failed", err));
 
 	// 3. Follow Pi Roam's `PageConnection` registry -> `PiConnectionAtom` + `Query.Connectivity`.
-	let connStop: (() => void) | undefined;
 	const applyConnection = (state: ConnectionState) => {
 		atomRegistry.set(PiConnectionAtom, state);
 		connectivity.set(state === "connected");
@@ -474,12 +468,9 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 			if (ac.signal.aborted) return;
 			if (rv.value !== undefined) applyConnection(rv.value);
 			const handle = await rv.watch(ctx);
-			if (ac.signal.aborted) {
-				void handle.stop();
-				return;
-			}
+			registerStop("PageConnection", () => void handle.stop());
+			if (ac.signal.aborted) return;
 			if (handle.value !== undefined) applyConnection(handle.value);
-			connStop = () => void handle.stop();
 			handle.start(async (call) => {
 				if (ac.signal.aborted) return;
 				if (call.kind === "value" && call.value !== undefined) {
@@ -549,14 +540,12 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		debugSlot.setSinks(liveSinks);
 	};
 
-	let disposed = false;
 	const dispose = async (): Promise<void> => {
-		if (disposed) return;
-		disposed = true;
+		if (ac.signal.aborted) return;
 		ac.abort();
-		runSinkSafe("followActiveLanguage stop failed", () => langStop?.());
-		runSinkSafe("followActiveTheme stop failed", () => themeStop?.());
-		runSinkSafe("PageConnection stop failed", () => connStop?.());
+		for (const { label, stop } of stops.splice(0, stops.length)) {
+			runSinkSafe(`${label} stop failed`, stop);
+		}
 		debugSlot.dispose();
 		const handles = [...activeFactoryHandles.values()];
 		activeFactoryHandles.clear();

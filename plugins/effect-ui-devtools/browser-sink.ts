@@ -63,6 +63,25 @@ export interface BrowserDevToolsSinkHandle {
 	readonly dispose: () => Promise<void>;
 }
 
+type InspectorParams = {
+	readonly workspace: WorkspaceId;
+	readonly thing: ThingId;
+};
+
+type SinkLifecycle =
+	| { readonly _tag: "Detached"; readonly config: InspectorConfig }
+	| { readonly _tag: "Connecting"; readonly params: InspectorParams; readonly config: InspectorConfig }
+	| { readonly _tag: "Connected"; readonly params: InspectorParams; readonly config: InspectorConfig }
+	| { readonly _tag: "Disposed" };
+
+function getWebMcpModelContext(): WebMcpModelContext | undefined {
+	if (typeof globalThis.document === "undefined") return undefined;
+	const doc = globalThis.document as Document & { readonly modelContext?: WebMcpModelContext };
+	return doc.modelContext !== undefined && typeof doc.modelContext.registerTool === "function"
+		? doc.modelContext
+		: undefined;
+}
+
 interface IslandSessionState {
 	readonly sessionId: string;
 	readonly app: string;
@@ -76,6 +95,9 @@ interface IslandSessionState {
 	readonly pendingWire: MessageLog.WireEntry[];
 	readonly messageLog: MessageLog.MessageLog;
 	readonly controllablesBridge: BrowserHost.Controllables;
+	readonly pausedAtSeq: number | null;
+	readonly pauseAt: (targetSeq: number) => Promise<number>;
+	readonly resume: () => Promise<number>;
 	disposed: boolean;
 }
 
@@ -90,31 +112,30 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	const pageId = `page-${Math.random().toString(36).slice(2, 8)}`;
 
 	const islandSessions = new Map<string, IslandSessionState>();
-	const pausedAtBySession = new Map<string, number | null>();
 	let nextIslandSeq = 0;
 
-	let inspectorParams: { readonly workspace: WorkspaceId; readonly thing: ThingId } | undefined;
-	let config: InspectorConfig = DEFAULT_INSPECTOR_CONFIG;
-	let connected = false;
-	let disposed = false;
-	let webMcpRegistered = false;
-	let warnedAttachFailure = false;
-	const warnedMethods = new Set<string>();
-	const warnedStreams = new Set<string>();
+	let lifecycle: SinkLifecycle = { _tag: "Detached", config: DEFAULT_INSPECTOR_CONFIG };
+	const warned = new Set<string>();
 	const stops: Array<() => void> = [];
 	const activeFibers = new Set<Fiber.Fiber<unknown, unknown>>();
+
+	const isDisposed = (): boolean => lifecycle._tag === "Disposed";
+	const currentConfig = (): InspectorConfig =>
+		lifecycle._tag === "Disposed" ? DEFAULT_INSPECTOR_CONFIG : lifecycle.config;
+	const currentParams = (): InspectorParams | undefined =>
+		lifecycle._tag === "Connecting" || lifecycle._tag === "Connected" ? lifecycle.params : undefined;
 
 	const runInspectorCall = <M extends "ingestWireBatch" | "reportSessionMeta" | "replyControlResult">(
 		method: M,
 		payload: MethodArgsOf<typeof EffectUiInspector.contract, M>,
 	): Promise<{ readonly ok: boolean }> => {
-		const params = inspectorParams;
+		const params = currentParams();
 		if (params === undefined) return Promise.resolve({ ok: false });
 		return Effect.runPromise(
 			(
 				callHold as (
 					c: typeof EffectUiInspector.contract,
-					p: typeof params,
+					p: InspectorParams,
 					m: M,
 					a: MethodArgsOf<typeof EffectUiInspector.contract, M>,
 				) => Effect.Effect<unknown, unknown, PiHost>
@@ -123,16 +144,17 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			),
 		).then(
 			() => {
-				warnedMethods.delete(method);
+				warned.delete(`method:${method}`);
 				return { ok: true };
 			},
 			(err) => {
-				if (disposed || isExpectedTeardownError(err, ac.signal)) return { ok: false };
-				if (isChordUnavailableError(err)) {
-					connected = false;
+				if (isDisposed() || isExpectedTeardownError(err, ac.signal)) return { ok: false };
+				if (isChordUnavailableError(err) && lifecycle._tag === "Connected") {
+					lifecycle = { _tag: "Connecting", params: lifecycle.params, config: lifecycle.config };
 				}
-				if (!warnedMethods.has(method)) {
-					warnedMethods.add(method);
+				const warnKey = `method:${method}`;
+				if (!warned.has(warnKey)) {
+					warned.add(warnKey);
 					reportWarning(
 						`effect-ui-devtools: ${method} failed (${err instanceof Error ? err.message : String(err)})`,
 						BACKGROUND_CONTEXT,
@@ -156,11 +178,9 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 	const flushIsland = (st: IslandSessionState) => {
 		if (
-			disposed ||
+			lifecycle._tag !== "Connected" ||
 			st.disposed ||
-			!connected ||
-			!config.streamingEnabled ||
-			inspectorParams === undefined ||
+			!lifecycle.config.streamingEnabled ||
 			st.pendingWire.length === 0
 		) {
 			return;
@@ -171,7 +191,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			app: st.app,
 			batch: batch as unknown as JsonValue[],
 		}).then((res) => {
-			if (!res.ok && !disposed && !st.disposed && config.recordingEnabled) {
+			if (!res.ok && !isDisposed() && !st.disposed && currentConfig().recordingEnabled) {
 				// Re-queue failed frames at the front (capped to MAX_BUFFER) so transient drops do not lose them.
 				const combined = [...batch, ...st.pendingWire];
 				const keep = combined.length > MAX_BUFFER ? combined.slice(combined.length - MAX_BUFFER) : combined;
@@ -184,45 +204,23 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		for (const st of islandSessions.values()) flushIsland(st);
 	};
 
-	const getPausedAtSeq = (st: IslandSessionState): number | null =>
-		pausedAtBySession.get(st.sessionId) ?? null;
+	let webMcpRegistered = false;
 
 	const reportMeta = (st: IslandSessionState, isConnected: boolean) => {
-		if (!connected || inspectorParams === undefined) return;
+		if (lifecycle._tag !== "Connected") return;
 		void runInspectorCall("reportSessionMeta", {
 			session: st.sessionId,
 			app: st.app,
 			connected: isConnected,
-			pausedAtSeq: getPausedAtSeq(st),
+			pausedAtSeq: st.pausedAtSeq,
 			webMcpRegistered,
 		});
 	};
 
-	const setIslandPausedAt = (st: IslandSessionState, seq: number | null) => {
-		pausedAtBySession.set(st.sessionId, seq);
-		reportMeta(st, true);
-	};
+	const pauseIslandAt = (st: IslandSessionState, targetSeq: number): Promise<number> =>
+		st.pauseAt(targetSeq);
 
-	const pauseIslandAt = async (st: IslandSessionState, targetSeq: number): Promise<number> => {
-		const lookup = stateAtSeqFor(st, targetSeq);
-		let paused = 0;
-		for (const root of st.controllables) {
-			await Effect.runPromise(root.pause(lookup));
-			paused += 1;
-		}
-		setIslandPausedAt(st, targetSeq);
-		return paused;
-	};
-
-	const resumeIsland = async (st: IslandSessionState): Promise<number> => {
-		let resumed = 0;
-		for (const root of st.controllables) {
-			await Effect.runPromise(root.resume);
-			resumed += 1;
-		}
-		setIslandPausedAt(st, null);
-		return resumed;
-	};
+	const resumeIsland = (st: IslandSessionState): Promise<number> => st.resume();
 
 	const createIslandState = (sessionId: string, app: string): IslandSessionState => {
 		const controllables = new Set<BrowserHost.Controllable>();
@@ -230,12 +228,13 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		const pendingWire: MessageLog.WireEntry[] = [];
 
 		let islandDisposed = false;
+		let pausedSeq: number | null = null;
 		const [scope, encodedLog] = Effect.runSync(
 			Effect.gen(function* () {
 				const s = yield* Scope.make();
 				const log = yield* MessageLog.makeEncoded((batch) =>
 					Effect.sync(() => {
-						if (disposed || islandDisposed || !config.recordingEnabled) return;
+						if (isDisposed() || islandDisposed || !currentConfig().recordingEnabled) return;
 						for (const entry of batch) {
 							const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
 							pendingWire.push(tagged);
@@ -250,10 +249,10 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 		const messageLog: MessageLog.MessageLog = {
 			get enabled() {
-				return !disposed && !islandDisposed && config.recordingEnabled;
+				return !isDisposed() && !islandDisposed && currentConfig().recordingEnabled;
 			},
 			record: (entry) => {
-				if (disposed || islandDisposed || !config.recordingEnabled) return;
+				if (isDisposed() || islandDisposed || !currentConfig().recordingEnabled) return;
 				if (entry._tag === "Mounted" || entry._tag === "Update") {
 					rawHistory.push({
 						seq: entry.seq,
@@ -285,6 +284,30 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					};
 				},
 			},
+			get pausedAtSeq() {
+				return pausedSeq;
+			},
+			pauseAt: async (targetSeq: number): Promise<number> => {
+				const lookup = stateAtSeqFor(state, targetSeq);
+				let paused = 0;
+				for (const root of controllables) {
+					await Effect.runPromise(root.pause(lookup));
+					paused += 1;
+				}
+				pausedSeq = targetSeq;
+				reportMeta(state, true);
+				return paused;
+			},
+			resume: async (): Promise<number> => {
+				let resumed = 0;
+				for (const root of controllables) {
+					await Effect.runPromise(root.resume);
+					resumed += 1;
+				}
+				pausedSeq = null;
+				reportMeta(state, true);
+				return resumed;
+			},
 			get disposed() {
 				return islandDisposed;
 			},
@@ -294,7 +317,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		};
 
 		islandSessions.set(sessionId, state);
-		pausedAtBySession.set(sessionId, null);
 		reportMeta(state, true);
 		return state;
 	};
@@ -303,8 +325,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		if (st.disposed) return;
 		st.disposed = true;
 		islandSessions.delete(st.sessionId);
-		pausedAtBySession.delete(st.sessionId);
-		if (connected && inspectorParams !== undefined) {
+		if (lifecycle._tag === "Connected") {
 			void runInspectorCall("reportSessionMeta", {
 				session: st.sessionId,
 				app: st.app,
@@ -342,7 +363,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 	const handleControl = async (req: InspectorControlRequest): Promise<void> => {
 		const target = islandSessions.get(req.session);
-		if (disposed || target === undefined || target.disposed) return;
+		if (isDisposed() || target === undefined || target.disposed) return;
 		const reply = async (ok: boolean, result?: JsonValue, error?: string) => {
 			await runInspectorCall("replyControlResult", {
 				id: req.id,
@@ -371,7 +392,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			}
 
 			if (req.kind === "dispatch") {
-				if (!config.dispatchAllowed) {
+				if (!currentConfig().dispatchAllowed) {
 					await reply(false, undefined, "Dispatch is disabled in Effect UI Inspector settings.");
 					return;
 				}
@@ -407,13 +428,9 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	};
 
 	// Optional CSP-safe WebMCP registration when browser exposes `document.modelContext`.
-	const registerWebMcp = () => {
-		const doc =
-			typeof globalThis.document !== "undefined"
-				? (globalThis.document as unknown as Record<string, unknown>)
-				: undefined;
-		const mc = doc?.modelContext as WebMcpModelContext | undefined;
-		if (mc === undefined || typeof mc.registerTool !== "function") return;
+	const registerWebMcp = (): boolean => {
+		const mc = getWebMcpModelContext();
+		if (mc === undefined) return false;
 
 		const pickTarget = (session?: string): IslandSessionState | undefined =>
 			session !== undefined ? islandSessions.get(session) : [...islandSessions.values()].at(-1);
@@ -423,7 +440,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			try {
 				mc.registerTool!(spec);
 				webMcpTools.push(spec.name);
-				webMcpRegistered = true;
 			} catch (err) {
 				reportWarning(
 					`effect-ui-devtools: WebMCP registerTool("${spec.name}") rejected (${err instanceof Error ? err.message : String(err)})`,
@@ -441,7 +457,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					session: s.sessionId,
 					app: s.app,
 					bufferedEntries: s.rawHistory.length,
-					pausedAtSeq: getPausedAtSeq(s),
+					pausedAtSeq: s.pausedAtSeq,
 				})),
 		});
 		reg({
@@ -477,7 +493,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 								[...islandSessions.values()].map((s) => ({
 									id: s.sessionId,
 									connected: true,
-									pausedAtSeq: getPausedAtSeq(s),
+									pausedAtSeq: s.pausedAtSeq,
 								})),
 							)?.id
 						: undefined;
@@ -501,7 +517,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				additionalProperties: false,
 			},
 			execute: async (args) => {
-				if (!config.dispatchAllowed) throw new Error("Dispatch is disabled");
+				if (!currentConfig().dispatchAllowed) throw new Error("Dispatch is disabled");
 				const target = pickTarget(typeof args.session === "string" ? args.session : undefined);
 				if (target === undefined) throw new Error("No mounted Effect UI island session found");
 				const id = Number(args.instance);
@@ -515,8 +531,9 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		stops.push(() => {
 			for (const name of webMcpTools) mc.unregisterTool?.(name);
 		});
+		return webMcpTools.length > 0;
 	};
-	registerWebMcp();
+	webMcpRegistered = registerWebMcp();
 
 	const forkStream = <A, E>(
 		label: string,
@@ -528,20 +545,21 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			stream.pipe(
 				Stream.runForEach((item) =>
 					Effect.promise(async () => {
-						if (!disposed) await onItem(item);
+						if (!isDisposed()) await onItem(item);
 					}),
 				),
 				Effect.catchCause((cause) =>
 					Effect.sync(() => {
 						onTerminated?.();
-						if (disposed || ac.signal.aborted || Cause.hasInterruptsOnly(cause)) return;
+						if (isDisposed() || ac.signal.aborted || Cause.hasInterruptsOnly(cause)) return;
 						const errOpt = Cause.findErrorOption(cause);
 						if (Option.isSome(errOpt)) {
 							const err = errOpt.value;
 							if (isExpectedTeardownError(err, ac.signal)) return;
 							if (isChordUnavailableError(err)) {
-								if (!warnedStreams.has(label)) {
-									warnedStreams.add(label);
+								const warnKey = `stream:${label}`;
+								if (!warned.has(warnKey)) {
+									warned.add(warnKey);
 									reportWarning(
 										`effect-ui-devtools: ${label} stream unavailable (${err.message})`,
 										BACKGROUND_CONTEXT,
@@ -572,7 +590,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			const piRef = await host.get(Workspace, { workspace: PI_WORKSPACE }, ctx);
 			stops.push(() => piRef.release());
 			const rootWorkspace: WorkspaceId = piRef.info.value.workspace;
-			if (disposed) return;
+			if (isDisposed()) return;
 
 			const listRef = await host.get(
 				ThingsList,
@@ -580,38 +598,38 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				ctx,
 			);
 			stops.push(() => listRef.release());
-			if (disposed || listRef.list === undefined) return;
+			if (isDisposed() || listRef.list === undefined) return;
 			const listHandle = await listRef.list.watch(ctx);
-			if (disposed) {
+			if (isDisposed()) {
 				void listHandle.stop();
 				return;
 			}
 			const findInspectorId = (rows: ReadonlyArray<{ readonly thing: ThingId }>): ThingId | undefined =>
 				rows[0]?.thing;
 
-			let boundId: ThingId | undefined;
 			const attachInspector = (thingId: ThingId) => {
-				if (disposed || boundId === thingId) return;
-				boundId = thingId;
-				const params = { workspace: rootWorkspace, thing: thingId };
-				inspectorParams = params;
+				if (isDisposed() || currentParams()?.thing === thingId) return;
+				const params: InspectorParams = { workspace: rootWorkspace, thing: thingId };
+				lifecycle = { _tag: "Connecting", params, config: currentConfig() };
 
 				// 1. Live `config` stream via `watchHold` (owns reconnects, revocation, and RemoteObject sharing).
 				forkStream(
 					"config",
 					watchHold(EffectUiInspector.contract, params, { read: ["config"] }),
 					(snap) => {
-						const wasConnected = connected;
-						connected = true;
-						warnedStreams.delete("config");
-						config = snap.data.config;
+						if (isDisposed()) return;
+						const wasConnected = lifecycle._tag === "Connected";
+						lifecycle = { _tag: "Connected", params, config: snap.data.config };
+						warned.delete("stream:config");
 						if (!wasConnected) {
 							for (const st of islandSessions.values()) reportMeta(st, true);
 						}
 						flushAll();
 					},
 					() => {
-						connected = false;
+						if (lifecycle._tag === "Connected") {
+							lifecycle = { _tag: "Connecting", params: lifecycle.params, config: lifecycle.config };
+						}
 					},
 				);
 
@@ -630,10 +648,10 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			} else {
 				stops.push(() => void listHandle.stop());
 				listHandle.start(async (call) => {
-					if (disposed) return;
+					if (isDisposed()) return;
 					if (call.kind === "failed") {
-						if (!isExpectedTeardownError(call.error, ac.signal) && !warnedAttachFailure) {
-							warnedAttachFailure = true;
+						if (!isExpectedTeardownError(call.error, ac.signal) && !warned.has("attach")) {
+							warned.add("attach");
 							reportWarning(
 								`effect-ui-devtools: ThingsList watch failed (${call.error instanceof Error ? call.error.message : String(call.error)})`,
 								BACKGROUND_CONTEXT,
@@ -649,8 +667,8 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				});
 			}
 		} catch (err) {
-			if (!disposed && !isExpectedTeardownError(err, ac.signal) && !warnedAttachFailure) {
-				warnedAttachFailure = true;
+			if (!isDisposed() && !isExpectedTeardownError(err, ac.signal) && !warned.has("attach")) {
+				warned.add("attach");
 				reportWarning(
 					`effect-ui-devtools: could not attach to EffectUiInspector (${err instanceof Error ? err.message : String(err)})`,
 					BACKGROUND_CONTEXT,
@@ -664,7 +682,7 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			attachIsland,
 			messageLog: {
 				get enabled() {
-					return !disposed && config.recordingEnabled;
+					return !isDisposed() && currentConfig().recordingEnabled;
 				},
 				record: (entry) => getFallbackState().messageLog.record(entry),
 			},
@@ -673,8 +691,8 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			},
 		},
 		dispose: async () => {
-			if (disposed) return;
-			disposed = true;
+			if (isDisposed()) return;
+			lifecycle = { _tag: "Disposed" };
 			for (const st of [...islandSessions.values()]) disposeIslandState(st);
 			islandSessions.clear();
 			ac.abort();

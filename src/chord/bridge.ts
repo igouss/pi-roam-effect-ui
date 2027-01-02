@@ -196,6 +196,57 @@ export function runChordEffect<A, E, R>(
 	});
 }
 
+/** Single centralized boundary for reading dynamic tick-gated Chord members off a `Reference<C>`. */
+export function getStateMember<C extends Contract, S extends StateNameOf<C>>(
+	ref: Reference<C>,
+	name: S,
+): Watchable<StateValueOf<C, S>> | undefined {
+	return (ref as unknown as Readonly<Record<string, Watchable<StateValueOf<C, S>> | undefined>>)[name];
+}
+
+export function getMethodMember<C extends Contract, M extends MethodNameOf<C>>(
+	ref: Reference<C>,
+	name: M,
+): ((...args: readonly unknown[]) => Promise<MethodResultOf<C, M>>) | undefined {
+	const fn = (ref as unknown as Readonly<Record<string, unknown>>)[name];
+	return typeof fn === "function"
+		? (fn as (...args: readonly unknown[]) => Promise<MethodResultOf<C, M>>)
+		: undefined;
+}
+
+export function getEventMember<C extends Contract, E extends EventNameOf<C>>(
+	ref: Reference<C>,
+	name: E,
+): EventMember<EventPayloadOf<C, E>> | undefined {
+	return (ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>)[name];
+}
+
+type WatchHoldPhase =
+	| { readonly _tag: "Initial" }
+	| {
+			readonly _tag: "Live";
+			readonly lastGranted: ReadonlySet<string> | undefined;
+			readonly lastValues: ReadonlyArray<unknown>;
+	  }
+	| { readonly _tag: "Reconnecting" }
+	| { readonly _tag: "Closed" };
+
+type EventSubState<P> =
+	| { readonly _tag: "Idle" }
+	| {
+			readonly _tag: "Binding";
+			readonly gen: number;
+			readonly member: EventMember<P>;
+			readonly ac: AbortController;
+	  }
+	| {
+			readonly _tag: "Bound";
+			readonly gen: number;
+			readonly member: EventMember<P>;
+			readonly ac: AbortController;
+			readonly sub: { stop(): void | Promise<unknown>; readonly closed?: Promise<unknown> };
+	  };
+
 /**
  * Synchronous JS-callback bridge into Effect 4.2's unbounded `Stream.callback`
  * queue. Per Effect's `Stream.callback` design, `Queue.offerUnsafe`,
@@ -334,15 +385,11 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 
 			const memberWatches = new Map<string, { readonly member: object; readonly stop: () => void }>();
 			let stateStop: (() => void) | undefined;
-			let closed = false;
-			let wasLive = false;
-			let isReconnecting = false;
-			let lastGranted: ReadonlySet<string> | undefined;
-			let lastValues: ReadonlyArray<unknown> | undefined;
+			let phase: WatchHoldPhase = { _tag: "Initial" };
 
 			const cleanup = () => {
-				if (closed) return;
-				closed = true;
+				if (phase._tag === "Closed") return;
+				phase = { _tag: "Closed" };
 				ac.abort();
 				stateStop?.();
 				for (const w of memberWatches.values()) w.stop();
@@ -352,12 +399,10 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 
 			yield* Effect.addFinalizer(() => Effect.sync(cleanup));
 
-			const members = ref as unknown as Readonly<Record<string, Watchable<unknown> | undefined>>;
-
 			const syncMemberWatches = () => {
-				if (closed) return;
+				if (phase._tag === "Closed") return;
 				for (const name of options.read) {
-					const m = members[name];
+					const m = getStateMember(ref, name);
 					const existing = memberWatches.get(name);
 					if (existing?.member === m) continue;
 					existing?.stop();
@@ -375,14 +420,14 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 					void m
 						.watch(withAbortSignal(mac.signal, BACKGROUND_CONTEXT))
 						.then((h) => {
-							if (mac.signal.aborted || closed) {
+							if (mac.signal.aborted || phase._tag === "Closed") {
 								void h.stop();
 								return;
 							}
 							handle = h;
 							evaluate();
 							void h.closed.then((end) => {
-								if (mac.signal.aborted || closed) return;
+								if (mac.signal.aborted || phase._tag === "Closed") return;
 								if (memberWatches.get(name) === entry) memberWatches.delete(name);
 								if (end.kind === "failed") {
 									sink.fail(toChordError(end.error));
@@ -391,7 +436,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 								}
 							});
 							h.start(async (call) => {
-								if (mac.signal.aborted || closed) return;
+								if (mac.signal.aborted || phase._tag === "Closed") return;
 								if (call.kind === "failed") {
 									if (memberWatches.get(name) === entry) memberWatches.delete(name);
 									sink.fail(toChordError(call.error));
@@ -402,7 +447,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 						})
 						.catch((err) => {
 							if (memberWatches.get(name) === entry) memberWatches.delete(name);
-							if (mac.signal.aborted || closed) return;
+							if (mac.signal.aborted || phase._tag === "Closed") return;
 							if (isChordError(err) && err.code === "not_ready") return;
 							sink.fail(toChordError(err));
 						});
@@ -410,19 +455,19 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 			};
 
 			const evaluate = () => {
-				if (closed) return;
+				if (phase._tag === "Closed") return;
 				const state: RefState = ref.state.value;
 				if (state.kind === "loading") {
-					if (wasLive) {
-						isReconnecting = true;
+					if (phase._tag === "Live") {
+						phase = { _tag: "Reconnecting" };
 						sink.emit({ _tag: "Reconnecting" });
 					}
 					return;
 				}
 				if (state.kind === "failed") {
 					if (state.cause.kind === "transient" || state.cause.kind === "waiting") {
-						if (wasLive) {
-							isReconnecting = true;
+						if (phase._tag === "Live") {
+							phase = { _tag: "Reconnecting" };
 							sink.emit({ _tag: "Reconnecting" });
 						}
 						return;
@@ -447,7 +492,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				const values: unknown[] = [];
 				const data: Record<string, unknown> = {};
 				for (const name of options.read) {
-					const m = members[name];
+					const m = getStateMember(ref, name);
 					if (m === undefined) {
 						sink.emit({
 							_tag: "Revoked",
@@ -467,21 +512,22 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				}
 
 				const granted = (ref as { readonly granted?: ReadonlySet<string> }).granted;
-				if (
-					wasLive &&
-					!isReconnecting &&
-					sameGrantedSet(lastGranted, granted) &&
-					lastValues !== undefined &&
-					lastValues.length === values.length &&
-					values.every((v, i) => Object.is(v, lastValues![i]))
-				) {
-					return;
+				if (phase._tag === "Live") {
+					const prevValues = phase.lastValues;
+					if (
+						sameGrantedSet(phase.lastGranted, granted) &&
+						prevValues.length === values.length &&
+						values.every((v, i) => Object.is(v, prevValues[i]))
+					) {
+						return;
+					}
 				}
 
-				wasLive = true;
-				isReconnecting = false;
-				lastGranted = granted === undefined ? undefined : new Set(granted);
-				lastValues = values;
+				phase = {
+					_tag: "Live",
+					lastGranted: granted === undefined ? undefined : new Set(granted),
+					lastValues: values,
+				};
 				const snapshot: ChordSnapshot<C, R> = {
 					data: data as ChordSnapshot<C, R>["data"],
 					can: buildCanMap(contract, granted),
@@ -494,14 +540,14 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 			void ref.state
 				.watch(ctx)
 				.then((h) => {
-					if (closed) {
+					if (phase._tag === "Closed") {
 						void h.stop();
 						return;
 					}
 					stateStop = () => void h.stop();
 					evaluate();
 					void h.closed.then((end) => {
-						if (closed) return;
+						if (phase._tag === "Closed") return;
 						if (end.kind === "failed") {
 							const err = toChordError(end.error);
 							if (err._tag === "ChordUnavailableError") {
@@ -514,11 +560,11 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 						}
 					});
 					h.start(async () => {
-						if (!closed) evaluate();
+						if (phase._tag !== "Closed") evaluate();
 					});
 				})
 				.catch((err) => {
-					if (!closed) sink.fail(toChordError(err));
+					if (phase._tag !== "Closed") sink.fail(toChordError(err));
 				});
 		}),
 	);
@@ -533,66 +579,29 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 	);
 }
 
+/** Maps a terminal or live `RefState` to an Effect decision for `waitLive`. */
+function evalWaitLiveState(state: RefState): Effect.Effect<boolean, ChordErrorValue> {
+	if (state.kind === "live") return Effect.succeed(true);
+	if (state.kind === "failed") {
+		if (state.cause.kind === "denied") return Effect.fail(toChordUnavailable(state.cause.error));
+		if (state.cause.kind === "broken") return Effect.fail(toChordError(state.cause.error));
+	}
+	if (state.kind === "ended") return Effect.fail(toChordUnavailable(state.error));
+	return Effect.succeed(false);
+}
+
 /** Waits until `ref` becomes live (instantaneous when already live on a shared `RemoteObject`). */
 function waitLive<C extends Contract>(ref: Reference<C>): Effect.Effect<void, ChordErrorValue> {
-	return Effect.callback<void, ChordErrorValue>((resume) => {
-		const check = (state: RefState): boolean => {
-			if (state.kind === "live") {
-				resume(Effect.void);
-				return true;
-			}
-			if (state.kind === "failed") {
-				if (state.cause.kind === "denied") {
-					resume(Effect.fail(toChordUnavailable(state.cause.error)));
-					return true;
-				}
-				if (state.cause.kind === "broken") {
-					resume(Effect.fail(toChordError(state.cause.error)));
-					return true;
-				}
-			}
-			if (state.kind === "ended") {
-				resume(Effect.fail(toChordUnavailable(state.error)));
-				return true;
-			}
-			return false;
-		};
-
-		if (check(ref.state.value)) return;
-
-		const ac = new AbortController();
-		let handle: { stop(): Promise<unknown> } | undefined;
-		void ref.state
-			.watch(withAbortSignal(ac.signal, BACKGROUND_CONTEXT))
-			.then((h) => {
-				if (ac.signal.aborted) {
-					void h.stop();
-					return;
-				}
-				handle = h;
-				if (check(h.value)) {
-					void h.stop();
-					return;
-				}
-				h.start(async (call) => {
-					if (ac.signal.aborted) return;
-					if (call.kind === "value" && check(call.value)) {
-						void h.stop();
-					} else if (call.kind === "failed") {
-						resume(Effect.fail(toChordError(call.error)));
-						void h.stop();
-					}
-				});
-			})
-			.catch((err) => {
-				if (!ac.signal.aborted) resume(Effect.fail(toChordError(err)));
-			});
-
-		return Effect.sync(() => {
-			ac.abort();
-			void handle?.stop();
-		});
-	});
+	return Effect.flatMap(evalWaitLiveState(ref.state.value), (isLive) =>
+		isLive
+			? Effect.void
+			: watchWatchable(ref.state).pipe(
+					Stream.mapEffect(evalWaitLiveState),
+					Stream.filter((ready) => ready),
+					Stream.take(1),
+					Stream.runDrain,
+				),
+	);
 }
 
 /**
@@ -626,8 +635,8 @@ export function callHold<C extends Contract, M extends MethodNameOf<C>>(
 			);
 			yield* waitLive(ref);
 
-			const fn = (ref as unknown as Readonly<Record<string, unknown>>)[methodName];
-			if (typeof fn !== "function") {
+			const fn = getMethodMember(ref, methodName);
+			if (fn === undefined) {
 				return yield* new ChordUnavailableError({
 					message: `Method "${methodName}" is not granted`,
 				});
@@ -638,10 +647,7 @@ export function callHold<C extends Contract, M extends MethodNameOf<C>>(
 				const callCtx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
 				let call: Promise<Res>;
 				try {
-					call =
-						args === undefined
-							? (fn as (ctx: Context) => Promise<Res>)(callCtx)
-							: (fn as (a: unknown, ctx: Context) => Promise<Res>)(args, callCtx);
+					call = args === undefined ? fn(callCtx) : fn(args, callCtx);
 				} catch (err) {
 					if (!ac.signal.aborted) resume(Effect.fail(toChordError(err)));
 					return Effect.void;
@@ -682,19 +688,17 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 			);
 
 			const ac = new AbortController();
-			let activeMember: EventMember<EventPayloadOf<C, E>> | undefined;
-			let activeSub: { stop(): void | Promise<unknown>; readonly closed?: Promise<unknown> } | undefined;
-			let activeSubAc: AbortController | undefined;
+			let subState: EventSubState<EventPayloadOf<C, E>> = { _tag: "Idle" };
 			let attachGen = 0;
 
 			const stopSub = () => {
 				attachGen += 1;
-				activeMember = undefined;
-				activeSubAc?.abort();
-				activeSubAc = undefined;
-				const prev = activeSub;
-				activeSub = undefined;
-				void prev?.stop();
+				const prev = subState;
+				subState = { _tag: "Idle" };
+				if (prev._tag !== "Idle") {
+					prev.ac.abort();
+					if (prev._tag === "Bound") void prev.sub.stop();
+				}
 			};
 
 			yield* Effect.addFinalizer(() =>
@@ -705,9 +709,7 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 			);
 
 			const attach = () => {
-				const member = (
-					ref as unknown as Readonly<Record<string, EventMember<EventPayloadOf<C, E>> | undefined>>
-				)[eventName];
+				const member = getEventMember(ref, eventName);
 				if (member === undefined) {
 					stopSub();
 					sink.fail(
@@ -718,14 +720,13 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 					return;
 				}
 				// Keep the live subscription intact across unrelated tick/state transitions on the same member.
-				if (activeMember === member && (activeSub !== undefined || activeSubAc !== undefined)) {
+				if (subState._tag !== "Idle" && subState.member === member) {
 					return;
 				}
 				stopSub();
 				const gen = attachGen;
-				activeMember = member;
 				const subAc = new AbortController();
-				activeSubAc = subAc;
+				subState = { _tag: "Binding", gen, member, ac: subAc };
 				const subCtx = withAbortSignal(subAc.signal, BACKGROUND_CONTEXT);
 				void member
 					.on(async (envelope) => {
@@ -734,27 +735,25 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 						}
 					}, subCtx)
 					.then((sub) => {
-						if (ac.signal.aborted || subAc.signal.aborted || gen !== attachGen) {
+						if (ac.signal.aborted || subAc.signal.aborted || subState._tag !== "Binding" || subState.gen !== gen) {
 							void sub.stop();
 							return;
 						}
-						activeSub = sub;
+						subState = { _tag: "Bound", gen, member, ac: subAc, sub };
 						const closed = (sub as { readonly closed?: Promise<{ readonly kind: string; readonly error?: unknown }> })
 							.closed;
 						if (closed !== undefined) {
 							void closed.then((end) => {
-								if (ac.signal.aborted || subAc.signal.aborted || gen !== attachGen) return;
-								activeMember = undefined;
-								activeSub = undefined;
-								activeSubAc = undefined;
+								if (ac.signal.aborted || subAc.signal.aborted || subState._tag !== "Bound" || subState.gen !== gen) {
+									return;
+								}
+								subState = { _tag: "Idle" };
 								if (end.kind === "failed") {
 									sink.fail(toChordError(end.error));
 								} else if (ref.state.value.kind === "live") {
 									// Member subscription ended while ref stayed live: re-attach if still granted
 									// (e.g. host object rebuild), or fail unavailable if the tick was revoked.
-									const stillGranted =
-										(ref as unknown as Readonly<Record<string, unknown>>)[eventName] !== undefined;
-									if (stillGranted) {
+									if (getEventMember(ref, eventName) !== undefined) {
 										attach();
 									} else {
 										sink.fail(
@@ -768,10 +767,8 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 						}
 					})
 					.catch((err) => {
-						if (!ac.signal.aborted && !subAc.signal.aborted && gen === attachGen) {
-							activeMember = undefined;
-							activeSub = undefined;
-							activeSubAc = undefined;
+						if (!ac.signal.aborted && !subAc.signal.aborted && subState._tag === "Binding" && subState.gen === gen) {
+							subState = { _tag: "Idle" };
 							sink.fail(toChordError(err));
 						}
 					});

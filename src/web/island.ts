@@ -120,13 +120,18 @@ const isNodeEnvironment = (): boolean =>
 // consumer web bundle only references the re-exported `MessageLog.MessageLog` and `MessageLog.noop`,
 // esbuild tree-shakes `MessageLog.js` and drops its top-level `messageLog.load(Recorder.make)`,
 // leaving `messageLog.recorder === undefined` and silently disabling DevTools recording!
-// Invoking `MessageLog.makeMemory` once ensures `MessageLog.js` stays in every consumer bundle.
-let recorderEnsured = false;
-function ensureMessageLogRecorder(): void {
-	if (recorderEnsured) return;
-	recorderEnsured = true;
-	MessageLog.makeMemory({ size: 1 });
-}
+// Touching `MessageLog.makeMemory` at module init retains `MessageLog.js` with zero mutable flags.
+void MessageLog.makeMemory({ size: 1 });
+
+type MountLifecycle =
+	| { readonly _tag: "Mounting" }
+	| { readonly _tag: "Scoping"; readonly scope: Scope.Closeable }
+	| {
+			readonly _tag: "Mounted";
+			readonly scope: Scope.Closeable;
+			readonly root: Renderer.Root<unknown, unknown, unknown>;
+	  }
+	| { readonly _tag: "Disposed" };
 
 function IslandCommandBinder<A, Msg>({
 	binding,
@@ -153,7 +158,7 @@ const EMPTY_PORTALS: readonly PortalEntry[] = [];
 export function EffectIsland<Comp extends AnyMountableComponent>(
 	islandProps: EffectIslandProps<Comp>,
 ): ReactNode {
-	const host = useHost() as unknown as Host<PiRoamPrincipal>;
+	const host = useHost<PiRoamPrincipal>();
 	const provider = useRegistry(EffectUiHost);
 	const [resolvedTier, setResolvedTier] = useState<HostTier | undefined>(undefined);
 	const [mountError, setMountError] = useState<Error | undefined>(undefined);
@@ -224,21 +229,19 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 
 		const providedComponent = Component.provide(islandProps.component as never, [fullLayer as never]);
 		const inspect = islandProps.inspect !== false;
-		ensureMessageLogRecorder();
 		const componentName = islandProps.component.definition.name;
 		const islandDebug =
 			inspect && typeof tier.debugSlot.attachIsland === "function"
 				? tier.debugSlot.attachIsland(reactId, componentName)
 				: undefined;
 
-		let cancelled = false;
-		let root: Renderer.Root<unknown, unknown, unknown> | undefined;
+		let lifecycle: MountLifecycle = { _tag: "Mounting" };
 		setMountError(undefined);
 
 		const delegateLog = inspect ? (islandDebug?.messageLog ?? tier.debugSlot.messageLog) : undefined;
 		const islandMessageLog: MessageLog.MessageLog = {
 			get enabled() {
-				return !cancelled;
+				return lifecycle._tag !== "Disposed";
 			},
 			record: (entry) => {
 				delegateLog?.record(entry);
@@ -248,7 +251,7 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 						const label = entry.component.definition.name || componentName;
 						reportError(`effect-ui: ${label} (${entry._tag})`, squashed, BACKGROUND_CONTEXT);
 					}
-					if (!cancelled && (entry._tag === "LayerFailed" || entry.instance === 0)) {
+					if (lifecycle._tag !== "Disposed" && (entry._tag === "LayerFailed" || entry.instance === 0)) {
 						const errObj =
 							squashed instanceof Error ? squashed : new Error(formatChordError(squashed));
 						setMountError(errObj);
@@ -281,42 +284,47 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 			);
 		}
 
-		let islandScope: Scope.Closeable | undefined;
 		void Effect.runPromise(
 			Effect.gen(function* () {
 				const scope = yield* Scope.make();
-				if (cancelled) {
+				if (lifecycle._tag === "Disposed") {
 					yield* Scope.close(scope, Exit.void);
 					return undefined;
 				}
-				islandScope = scope;
-				return yield* mountEffect.pipe(Effect.provideService(Scope.Scope, scope));
-			}) as Effect.Effect<Renderer.Root<unknown, unknown, unknown> | undefined, unknown, never>,
+				lifecycle = { _tag: "Scoping", scope };
+				const mounted = yield* mountEffect.pipe(Effect.provideService(Scope.Scope, scope));
+				return { scope, mounted };
+			}) as Effect.Effect<
+				{ readonly scope: Scope.Closeable; readonly mounted: Renderer.Root<unknown, unknown, unknown> } | undefined,
+				unknown,
+				never
+			>,
 		)
-			.then((mounted) => {
-				if (cancelled || mounted === undefined) return;
-				root = mounted;
-				rootRef.current = mounted;
+			.then((res) => {
+				if (lifecycle._tag === "Disposed" || res === undefined) return;
+				lifecycle = { _tag: "Mounted", scope: res.scope, root: res.mounted };
+				rootRef.current = res.mounted;
 				try {
-					mounted.setProps(mountedPropsRef.current);
+					res.mounted.setProps(mountedPropsRef.current);
 				} catch (err) {
 					reportError(`effect-ui: ${componentName} setProps failed`, err, BACKGROUND_CONTEXT);
 				}
 			})
 			.catch((err) => {
-				if (cancelled) return;
+				if (lifecycle._tag === "Disposed") return;
 				const errorObj = err instanceof Error ? err : new Error(String(err));
 				reportError(`effect-ui: ${componentName} mountEffect failed`, err, BACKGROUND_CONTEXT);
 				setMountError(errorObj);
 			});
 
 		return () => {
-			cancelled = true;
-			if (rootRef.current === root) rootRef.current = undefined;
-			const scopeToClose = islandScope;
-			islandScope = undefined;
-			if (scopeToClose !== undefined) {
-				void Effect.runPromise(Scope.close(scopeToClose, Exit.void))
+			const prev = lifecycle;
+			lifecycle = { _tag: "Disposed" };
+			if (prev._tag === "Mounted" && rootRef.current === prev.root) {
+				rootRef.current = undefined;
+			}
+			if (prev._tag === "Scoping" || prev._tag === "Mounted") {
+				void Effect.runPromise(Scope.close(prev.scope, Exit.void))
 					.catch((err) => {
 						reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
 					})

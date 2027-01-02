@@ -33,7 +33,6 @@ import { CurrentChordCtx, runChordEffect } from "../chord/bridge.ts";
 import { type EffectRuntimeHandle, effectRuntime } from "../server/index.ts";
 import {
 	type DomainExecutionResult,
-	type DomainStoreSnapshot,
 	executeDomainCommand,
 	foldViewEvents,
 	makeEventEnvelope,
@@ -49,6 +48,7 @@ import {
 	type DomainViewsStateOf,
 	type DomainWireOutcome,
 	domainMetaOf,
+	type StoredDomainSnapshot,
 	type ThingCallInfo,
 } from "./types.ts";
 
@@ -116,7 +116,7 @@ function buildInitialSnapshot<
 	meta: DomainThingMeta<Agg, Views, Input, Events, IdField, Ticks, Name>,
 	thingId: ThingId,
 	input: Input["Type"],
-): DomainStoreSnapshot {
+): StoredDomainSnapshot {
 	const { aggregate, views, initialEvents, storeVersion } = meta;
 	const events = initialEvents !== undefined ? initialEvents(thingId, input) : [];
 	const nowUtc = Date.now();
@@ -130,14 +130,14 @@ function buildInitialSnapshot<
 			state = evolve(state, ev, makeEventEnvelope(aggregate, thingId, i + 1, nowUtc));
 		}
 	}
-	const viewValues: Record<string, unknown> = {};
+	const viewValues: Record<string, JsonValue> = {};
 	for (const [key, viewCls] of Object.entries(views)) {
-		viewValues[key] = foldViewEvents(aggregate, viewCls, viewCls.definition.initial, events, thingId, 0, nowUtc);
+		viewValues[key] = foldViewEvents(aggregate, viewCls, viewCls.definition.initial, events, thingId, 0, nowUtc) as JsonValue;
 	}
 	return {
 		storeVersion,
 		version: events.length,
-		state,
+		state: state as JsonValue,
 		views: viewValues,
 	};
 }
@@ -289,7 +289,7 @@ export function serveDomainThing<
 				);
 			}
 			const initial = buildInitialSnapshot(meta, thing, input as Input["Type"]);
-			await storeValue.start(thing, initial as unknown as JsonValue, ctx);
+			await storeValue.start(thing, initial, ctx);
 		},
 
 		made: async ({ workspace, thing, input }, ctx) => {
@@ -314,7 +314,7 @@ export function serveDomainThing<
 
 		implement: ({ thing, workspace, self }) => {
 			const valueAt = storeValue.at(self, thing);
-			const readSnap = (): DomainStoreSnapshot => valueAt.value.value as unknown as DomainStoreSnapshot;
+			const readSnap = (): StoredDomainSnapshot => valueAt.value.value;
 
 			const eventChannels = new Map<string, { emit(payload: unknown): void }>();
 			for (const evKey of Object.keys(declaredEvents)) {
@@ -359,7 +359,7 @@ export function serveDomainThing<
 			// 1. State members: each view derives directly from `valueAt.value`.
 			for (const viewKey of Object.keys(views)) {
 				impl[viewKey] = () =>
-					self.derive([valueAt.value], ([snap]) => (snap as unknown as DomainStoreSnapshot).views[viewKey] as JsonValue);
+					self.derive([valueAt.value], ([snap]) => snap.views[viewKey] ?? null);
 			}
 
 			// 2. Event members: declared Chord push channels.
@@ -382,12 +382,13 @@ export function serveDomainThing<
 							`Invalid arguments for "${meta.cls.tag}": ${err instanceof Error ? err.message : String(err)}`,
 						);
 					}
-					let outcome: DomainExecutionResult | undefined;
+					type SyncAttempt =
+						| { readonly _tag: "NeedsAsync" }
+						| { readonly _tag: "Completed"; readonly result: DomainExecutionResult };
 
 					// Fast path: pure sync command directly inside `valueAt.update` (Documents.line!).
-					let needsAsync = false;
-					await valueAt.update((rawCurrent: JsonValue) => {
-						const current = rawCurrent as unknown as DomainStoreSnapshot;
+					let syncAttempt: SyncAttempt = { _tag: "NeedsAsync" };
+					await valueAt.update((current) => {
 						const syncResult = tryExecuteDomainCommandSync(
 							aggregate,
 							views,
@@ -398,23 +399,25 @@ export function serveDomainThing<
 							nowUtc,
 						);
 						if (syncResult === undefined) {
-							needsAsync = true;
-							return rawCurrent;
+							syncAttempt = { _tag: "NeedsAsync" };
+							return current;
 						}
-						outcome = syncResult;
-						if (syncResult._tag === "Rejected") return rawCurrent;
+						syncAttempt = { _tag: "Completed", result: syncResult };
+						if (syncResult._tag === "Rejected") return current;
 						return {
 							storeVersion: current.storeVersion,
 							version: syncResult.version,
-							state: syncResult.state,
-							views: syncResult.views,
-						} as unknown as JsonValue;
+							state: syncResult.state as JsonValue,
+							views: syncResult.views as { [key: string]: JsonValue },
+						};
 					}, ctx);
 
 					// Slow path: Effectful/async command on bounded OCC retry loop.
-					if (needsAsync) {
+					const settledSync = syncAttempt as SyncAttempt;
+					let outcome: DomainExecutionResult | undefined =
+						settledSync._tag === "Completed" ? settledSync.result : undefined;
+					if (settledSync._tag === "NeedsAsync") {
 						const callInfo = toCallInfo(workspace, thing, ctx, nowUtc);
-						let committed = false;
 						for (let attempt = 0; attempt < MAX_OCC_ATTEMPTS; attempt += 1) {
 							const base = readSnap();
 							const effect = executeDomainCommand<R | CurrentThingCall | CurrentChordCtx>(
@@ -439,29 +442,26 @@ export function serveDomainThing<
 										);
 							if (result._tag === "Rejected") {
 								outcome = result;
-								committed = true;
 								break;
 							}
 							try {
-								await valueAt.update((rawCurrent: JsonValue) => {
-									const cur = rawCurrent as unknown as DomainStoreSnapshot;
+								await valueAt.update((cur) => {
 									if (cur.version !== base.version) throw OCC_CONFLICT;
 									return {
 										storeVersion: cur.storeVersion,
 										version: result.version,
-										state: result.state,
-										views: result.views,
-									} as unknown as JsonValue;
+										state: result.state as JsonValue,
+										views: result.views as { [key: string]: JsonValue },
+									};
 								}, ctx);
 								outcome = result;
-								committed = true;
 								break;
 							} catch (err) {
 								if (err === OCC_CONFLICT) continue;
 								throw err;
 							}
 						}
-						if (!committed) {
+						if (outcome === undefined) {
 							throw new ChordError({
 								code: "unavailable",
 								reason: "busy",

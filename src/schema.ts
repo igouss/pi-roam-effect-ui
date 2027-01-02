@@ -19,6 +19,7 @@ import {
 	ViewId,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 
@@ -259,7 +260,7 @@ function normalizeNode(node: unknown, origins: ReadonlyMap<string, PiSchema>): u
 	}
 
 	const out: Record<string, unknown> = {};
-	let liftedRestValue: unknown | undefined;
+	let liftedRestValue: Option.Option<unknown> = Option.none();
 
 	for (const [rawKey, value] of Object.entries(node)) {
 		const key = rawKey === "oneOf" ? "anyOf" : rawKey;
@@ -280,7 +281,7 @@ function normalizeNode(node: unknown, origins: ReadonlyMap<string, PiSchema>): u
 			for (const branch of value) {
 				const restVal = "properties" in node ? extractOpenRecordValue(branch) : undefined;
 				if (restVal !== undefined) {
-					liftedRestValue = normalizeNode(restVal, origins);
+					liftedRestValue = Option.some(normalizeNode(restVal, origins));
 				} else {
 					kept.push(normalizeNode(branch, origins));
 				}
@@ -309,11 +310,11 @@ function normalizeNode(node: unknown, origins: ReadonlyMap<string, PiSchema>): u
 	}
 
 	// `Schema.StructWithRest(Struct(...), [Record(String, V)])` -> negative-lookahead pattern + closed object.
-	if (liftedRestValue !== undefined && isPlainObject(out.properties)) {
+	if (Option.isSome(liftedRestValue) && isPlainObject(out.properties)) {
 		const propNames = Object.keys(out.properties);
 		const pattern = propNames.length > 0 ? `^(?!(?:${propNames.map(escapeRegExp).join("|")})$).*$` : "^.*$";
 		const existing = isPlainObject(out.patternProperties) ? out.patternProperties : {};
-		out.patternProperties = { ...existing, [pattern]: liftedRestValue };
+		out.patternProperties = { ...existing, [pattern]: liftedRestValue.value };
 		out.additionalProperties = false;
 	}
 

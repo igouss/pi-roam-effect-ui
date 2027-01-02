@@ -11,7 +11,6 @@ import {
 	type Schema as PiSchema,
 	type ThingId,
 	type ThingKind,
-	unknown,
 } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 import { toPiSchema } from "../schema.ts";
@@ -26,6 +25,8 @@ import {
 	type DomainThingMeta,
 	type DomainTickConfig,
 	type DomainViewClass,
+	type StoredDomainSnapshot,
+	StoredDomainSnapshotSchema,
 } from "./types.ts";
 
 const lowerFirst = (s: string): string => (s.length === 0 ? s : s[0]!.toLowerCase() + s.slice(1));
@@ -226,26 +227,26 @@ export function defineDomainThing<
 		ticks: compiledTicks as any,
 	});
 
-	const initialViews: Record<string, unknown> = {};
+	const initialViews: Record<string, JsonValue> = {};
 	for (const [viewKey, viewCls] of Object.entries(config.views)) {
-		initialViews[viewKey] = viewCls.definition.initial;
+		initialViews[viewKey] = viewCls.definition.initial as JsonValue;
 	}
 	const storeVersion = config.storeVersion ?? 1;
-	const emptySnapshot = {
+	const emptySnapshot: StoredDomainSnapshot = {
 		storeVersion,
 		version: 0,
-		state: config.aggregate.definition.initial,
+		state: config.aggregate.definition.initial as JsonValue,
 		views: initialViews,
-	} as unknown as JsonValue;
+	};
 
 	const storeValue = plug.thingValue(kind as ThingKind, `${config.name}-store`, {
 		version: storeVersion,
-		schema: unknown() as unknown as PiSchema<JsonValue>,
+		schema: toPiSchema(StoredDomainSnapshotSchema) as PiSchema<StoredDomainSnapshot>,
 		empty: emptySnapshot,
 		...(config.migrateStore !== undefined
 			? {
 					migrate: (old: JsonValue, from: number) =>
-						config.migrateStore!(old, from) as JsonValue,
+						config.migrateStore!(old, from) as StoredDomainSnapshot,
 				}
 			: {}),
 	});

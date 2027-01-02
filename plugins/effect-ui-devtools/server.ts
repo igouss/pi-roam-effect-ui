@@ -128,13 +128,21 @@ export default defineFacet((host) => {
 		return m;
 	};
 
+	const EMPTY_META: SessionMeta = {
+		app: null,
+		connected: false,
+		pausedAtSeq: null,
+		webMcpRegistered: false,
+		lastIngestedSeq: 0,
+	};
+
 	const buildSummaries = (): InspectorSessionSummary[] => {
 		const ids = new Set<string>(sessionMeta.keys());
 		for (const s of inspector.sessions()) ids.add(s.id);
 		const out: InspectorSessionSummary[] = [];
 		for (const id of ids) {
 			const s = inspector.sessions().find((x) => x.id === id);
-			const m = ensureMeta(id);
+			const m = sessionMeta.get(id) ?? EMPTY_META;
 			out.push({
 				id,
 				app: s?.app ?? m.app,
@@ -189,17 +197,10 @@ export default defineFacet((host) => {
 		implement: ({ thing, self }) => {
 			const cfgAt = InspectorConfigValue.at(self, thing);
 			const sessionsState = self.writable<InspectorSessionSummary[]>(buildSummaries());
-			const pausedState = self.writable<number | null>(null);
-			const seqState = self.writable<number>(0);
 			const controlEvents = self.events<InspectorControlRequest>();
 
 			const publishLocal = () => {
-				const summaries = buildSummaries();
-				sessionsState.set(summaries);
-				const paused = summaries.findLast((s) => s.pausedAtSeq !== null)?.pausedAtSeq ?? null;
-				pausedState.set(paused);
-				const maxSeq = summaries.reduce((acc, s) => Math.max(acc, s.lastIngestedSeq), 0);
-				seqState.set(maxSeq);
+				sessionsState.set(buildSummaries());
 			};
 			const emitLocal = (req: InspectorControlRequest) => {
 				controlEvents.emit(req);
@@ -235,8 +236,15 @@ export default defineFacet((host) => {
 			return {
 				config: () => cfgAt.value,
 				sessions: () => self.derive([sessionsState], ([v]) => v),
-				pausedAtSeq: () => self.derive([pausedState], ([v]) => v),
-				lastIngestedSeq: () => self.derive([seqState], ([v]) => v),
+				pausedAtSeq: () =>
+					self.derive(
+						[sessionsState],
+						([summaries]) => summaries.findLast((s) => s.pausedAtSeq !== null)?.pausedAtSeq ?? null,
+					),
+				lastIngestedSeq: () =>
+					self.derive([sessionsState], ([summaries]) =>
+						summaries.reduce((acc, s) => Math.max(acc, s.lastIngestedSeq), 0),
+					),
 				controlRequested: () => controlEvents,
 
 				configure: async (patch, ctx) => {
