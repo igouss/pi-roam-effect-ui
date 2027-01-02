@@ -25,13 +25,12 @@ import {
 import { PageConnection } from "@earendil-works/pi-roam/v1/web";
 import * as ContextTag from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Scheduler from "effect/Scheduler";
-import * as Scope from "effect/Scope";
 import type * as BrowserHost from "effect/ui/html/BrowserHost";
 import * as MessageLog from "effect/ui/MessageLog";
 import * as Query from "effect/ui/Query";
@@ -395,7 +394,6 @@ const isNodeEnvironment = (): boolean =>
  * directly to the tier's `Scope`.
  */
 export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
-	const tierScope = Scope.makeUnsafe();
 	const atomRegistry = AtomRegistry.make();
 	const connectivity = Query.makeSignal(true);
 	const debugSlot = createDebugSinkSlot();
@@ -493,7 +491,7 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		})
 		.catch((err) => reportAmbientFailure("PageConnection registry failed", err));
 
-	// 4. Build the shared `Query.Cache` + `Reactivity` once in `tierScope`.
+	// 4. Build the shared `Query.Cache` + `Reactivity` once in a `ManagedRuntime`.
 	const cacheBaseLayer = Query.layer({ idleTimeToLive: DEFAULT_CHORD_TTL }).pipe(
 		Layer.provideMerge(Reactivity.layer),
 		Layer.provide(Layer.succeed(Query.Connectivity, connectivity)),
@@ -510,7 +508,8 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		),
 	);
 
-	const sharedCtx = Effect.runSync(Layer.buildWithScope(cacheBaseLayer, tierScope));
+	const tierRuntime = ManagedRuntime.make(cacheBaseLayer);
+	const sharedCtx = Effect.runSync(tierRuntime.contextEffect);
 	const queryCache = ContextTag.get(sharedCtx, Query.Cache);
 	const reactivity = ContextTag.get(sharedCtx, Reactivity.Reactivity);
 
@@ -562,8 +561,8 @@ export function createHostTier(host: Host<PiRoamPrincipal>): HostTier {
 		const handles = [...activeFactoryHandles.values()];
 		activeFactoryHandles.clear();
 		await Promise.all(handles.map(disposeHandleSafe));
-		await Effect.runPromise(Scope.close(tierScope, Exit.void)).catch((err) => {
-			reportError("effect-ui: host tier Scope.close failed", err, BACKGROUND_CONTEXT);
+		await tierRuntime.dispose().catch((err) => {
+			reportError("effect-ui: host tier dispose failed", err, BACKGROUND_CONTEXT);
 		});
 	};
 

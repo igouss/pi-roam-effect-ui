@@ -26,7 +26,6 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { setRowFacts, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
@@ -37,6 +36,7 @@ import {
 	type DomainStoreSnapshot,
 	executeDomainCommand,
 	foldViewEvents,
+	makeEventEnvelope,
 	tryExecuteDomainCommandSync,
 } from "./execute.ts";
 import {
@@ -120,7 +120,6 @@ function buildInitialSnapshot<
 	const { aggregate, views, initialEvents, storeVersion } = meta;
 	const events = initialEvents !== undefined ? initialEvents(thingId, input) : [];
 	const nowUtc = Date.now();
-	const at = DateTime.makeUnsafe(nowUtc);
 	let state = aggregate.definition.initial;
 	for (let i = 0; i < events.length; i += 1) {
 		const ev = events[i]!;
@@ -128,14 +127,7 @@ function buildInitialSnapshot<
 			| ((s: unknown, e: unknown, env: unknown) => unknown)
 			| undefined;
 		if (evolve !== undefined) {
-			state = evolve(state, ev, {
-				id: thingId,
-				stream: `${aggregate.aggregateName}/${thingId}`,
-				seq: i + 1,
-				at,
-				commandId: "",
-				correlationId: "",
-			});
+			state = evolve(state, ev, makeEventEnvelope(aggregate, thingId, i + 1, nowUtc));
 		}
 	}
 	const viewValues: Record<string, unknown> = {};

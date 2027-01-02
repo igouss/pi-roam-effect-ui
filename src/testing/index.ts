@@ -3,7 +3,6 @@
 
 import type { AnyKind, Language, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { Links, PageSlot, SlotHandle, SlotValue } from "@earendil-works/pi-roam/v1/web";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -15,6 +14,7 @@ import {
 	type DomainStoreSnapshot,
 	executeDomainCommand,
 	foldViewEvents,
+	makeEventEnvelope,
 } from "../domain/execute.ts";
 import {
 	CurrentThingCall,
@@ -81,7 +81,6 @@ export function makeDomainTestHarness<
 	const workspace = (options?.workspace ?? "ws-test") as WorkspaceId;
 	const thing = (options?.thing ?? "thing-test") as ThingId;
 	const startNow = options?.nowUtc ?? 1_700_000_000_000;
-	const startAt = DateTime.makeUnsafe(startNow);
 
 	const seedEvents =
 		initialEvents !== undefined && options?.input !== undefined ? initialEvents(thing, options.input) : [];
@@ -92,14 +91,7 @@ export function makeDomainTestHarness<
 			| ((s: unknown, e: unknown, env: unknown) => unknown)
 			| undefined;
 		if (evolve !== undefined) {
-			initState = evolve(initState, ev, {
-				id: thing,
-				stream: `${aggregate.aggregateName}/${thing}`,
-				seq: i + 1,
-				at: startAt,
-				commandId: "",
-				correlationId: "",
-			});
+			initState = evolve(initState, ev, makeEventEnvelope(aggregate, thing, i + 1, startNow));
 		}
 	}
 	const initViews: Record<string, unknown> = {};

@@ -15,6 +15,17 @@ import type {
 	DomainViewClass,
 } from "./types.ts";
 
+/**
+ * Converts a UTC epoch-millisecond timestamp into an Effect `DateTime.Utc` via
+ * the safe `DateTime.make` constructor, failing explicitly on invalid values
+ * (such as `NaN` or out-of-range timestamps) instead of using `DateTime.makeUnsafe`.
+ */
+export function utcFromMillis(epochMs: number): DateTime.Utc {
+	const dt = DateTime.make(epochMs);
+	if (Option.isSome(dt)) return dt.value;
+	throw new RangeError(`Invalid UTC epoch milliseconds: ${String(epochMs)}`);
+}
+
 function makeDecideContext(
 	aggregate: DomainAggregateClass,
 	streamId: string,
@@ -26,11 +37,12 @@ function makeDecideContext(
 		commandId: `${streamId}:${String(version + 1)}`,
 		stream: `${aggregate.aggregateName}/${streamId}`,
 		version,
-		now: DateTime.makeUnsafe(nowUtc),
+		now: utcFromMillis(nowUtc),
 	};
 }
 
-function makeEventEnvelope(
+/** Builds a domain event envelope with a validated `DateTime.Utc` timestamp. */
+export function makeEventEnvelope(
 	aggregate: DomainAggregateClass,
 	streamId: string,
 	seq: number,
@@ -40,7 +52,7 @@ function makeEventEnvelope(
 		id: streamId,
 		stream: `${aggregate.aggregateName}/${streamId}`,
 		seq,
-		at: DateTime.makeUnsafe(nowUtc),
+		at: utcFromMillis(nowUtc),
 		commandId: "",
 		correlationId: "",
 	};

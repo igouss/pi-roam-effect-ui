@@ -85,7 +85,6 @@ interface IslandSessionState {
  * `resume`, `dispatch`) against the exact targeted `BrowserHost.Controllable` root.
  */
 export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserDevToolsSinkHandle {
-	const sinkScope = Scope.makeUnsafe();
 	const ac = new AbortController();
 	const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
 	const pageId = `page-${Math.random().toString(36).slice(2, 8)}`;
@@ -226,24 +225,27 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	};
 
 	const createIslandState = (sessionId: string, app: string): IslandSessionState => {
-		const scope = Scope.makeUnsafe();
 		const controllables = new Set<BrowserHost.Controllable>();
 		const rawHistory: IslandSessionState["rawHistory"] = [];
 		const pendingWire: MessageLog.WireEntry[] = [];
 
 		let islandDisposed = false;
-		const encodedLog = Effect.runSync(
-			MessageLog.makeEncoded((batch) =>
-				Effect.sync(() => {
-					if (disposed || islandDisposed || !config.recordingEnabled) return;
-					for (const entry of batch) {
-						const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
-						pendingWire.push(tagged);
-						if (pendingWire.length > MAX_BUFFER) pendingWire.shift();
-					}
-					flushIsland(state);
-				}),
-			).pipe(Effect.provideService(Scope.Scope, scope)),
+		const [scope, encodedLog] = Effect.runSync(
+			Effect.gen(function* () {
+				const s = yield* Scope.make();
+				const log = yield* MessageLog.makeEncoded((batch) =>
+					Effect.sync(() => {
+						if (disposed || islandDisposed || !config.recordingEnabled) return;
+						for (const entry of batch) {
+							const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
+							pendingWire.push(tagged);
+							if (pendingWire.length > MAX_BUFFER) pendingWire.shift();
+						}
+						flushIsland(state);
+					}),
+				).pipe(Effect.provideService(Scope.Scope, s));
+				return [s, log] as const;
+			}),
 		);
 
 		const messageLog: MessageLog.MessageLog = {
@@ -695,11 +697,6 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 					reportError("effect-ui-devtools: dispose stop callback failed", err, BACKGROUND_CONTEXT);
 				}
 			}
-			await Effect.runPromise(Scope.close(sinkScope, Exit.void)).catch((err) => {
-				if (!isExpectedTeardownError(err, ac.signal)) {
-					reportError("effect-ui-devtools: sink Scope.close failed", err, BACKGROUND_CONTEXT);
-				}
-			});
 		},
 	};
 }

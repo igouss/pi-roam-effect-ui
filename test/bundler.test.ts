@@ -158,6 +158,28 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 				);
 			}
 
+			// 4c. Zero `Scope.makeUnsafe` / `DateTime.makeUnsafe` anywhere; the only allowed
+			//     Effect `*Unsafe` calls are the 3 Stream.callback Queue sink primitives in `src/chord/bridge.ts`.
+			assert.equal(
+				/\b(?:Scope|DateTime)\.makeUnsafe\s*\(/.test(codeOnly),
+				false,
+				`${f}: Scope.makeUnsafe / DateTime.makeUnsafe is forbidden; use Scope.make / ManagedRuntime / DateTime.make`,
+			);
+			if (f !== "src/chord/bridge.ts") {
+				assert.equal(
+					/\b[A-Za-z0-9_]+Unsafe\s*\(/.test(codeOnly),
+					false,
+					`${f}: Effect *Unsafe(...) calls are forbidden outside src/chord/bridge.ts's Stream.callback sink`,
+				);
+			} else {
+				const unsafeMatches = codeOnly.match(/\b[A-Za-z0-9_]+Unsafe\s*\(/g) ?? [];
+				assert.deepEqual(
+					unsafeMatches.map((m) => m.replace(/\s*\($/, "")),
+					["offerUnsafe", "failCauseUnsafe", "endUnsafe"],
+					`${f}: only makeQueueSink's 3 Queue.*Unsafe primitives may appear in src/chord/bridge.ts`,
+				);
+			}
+
 			// 5. No silent error swallowing (`catch {}`, `.catch(() => {})`, `.catch(() => undefined)`,
 			//    `Effect.catchCause(() => Effect.void)`) in `src/` or `plugins/`.
 			if (f.startsWith("src/") || f.startsWith("plugins/")) {

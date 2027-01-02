@@ -195,7 +195,6 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 		const container = containerRef.current;
 		if (container === null || tier === undefined) return;
 
-		const islandScope = Scope.makeUnsafe();
 		const piPage = makePiPageService(
 			host,
 			() => latestLinksRef.current,
@@ -282,15 +281,20 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 			);
 		}
 
+		let islandScope: Scope.Closeable | undefined;
 		void Effect.runPromise(
-			mountEffect.pipe(Effect.provideService(Scope.Scope, islandScope)) as Effect.Effect<
-				Renderer.Root<unknown, unknown, unknown>,
-				unknown,
-				never
-			>,
+			Effect.gen(function* () {
+				const scope = yield* Scope.make();
+				if (cancelled) {
+					yield* Scope.close(scope, Exit.void);
+					return undefined;
+				}
+				islandScope = scope;
+				return yield* mountEffect.pipe(Effect.provideService(Scope.Scope, scope));
+			}) as Effect.Effect<Renderer.Root<unknown, unknown, unknown> | undefined, unknown, never>,
 		)
 			.then((mounted) => {
-				if (cancelled) return;
+				if (cancelled || mounted === undefined) return;
 				root = mounted;
 				rootRef.current = mounted;
 				try {
@@ -309,13 +313,19 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 		return () => {
 			cancelled = true;
 			if (rootRef.current === root) rootRef.current = undefined;
-			void Effect.runPromise(Scope.close(islandScope, Exit.void))
-				.catch((err) => {
-					reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
-				})
-				.finally(() => {
-					islandDebug?.dispose();
-				});
+			const scopeToClose = islandScope;
+			islandScope = undefined;
+			if (scopeToClose !== undefined) {
+				void Effect.runPromise(Scope.close(scopeToClose, Exit.void))
+					.catch((err) => {
+						reportError(`effect-ui: ${componentName} unmount failed`, err, BACKGROUND_CONTEXT);
+					})
+					.finally(() => {
+						islandDebug?.dispose();
+					});
+			} else {
+				islandDebug?.dispose();
+			}
 		};
 	}, [tier, host, islandProps.component, islandProps.layer, islandProps.inspect, portalRegistry, reactId]);
 

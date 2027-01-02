@@ -196,52 +196,67 @@ export function runChordEffect<A, E, R>(
 	});
 }
 
+/**
+ * Synchronous JS-callback bridge into Effect 4.2's unbounded `Stream.callback`
+ * queue. Per Effect's `Stream.callback` design, `Queue.offerUnsafe`,
+ * `Queue.failCauseUnsafe`, and `Queue.endUnsafe` are non-throwing boolean
+ * primitives intended specifically for imperative listener callbacks without
+ * per-event fiber allocation. All callback-driven queue pushes in this module
+ * funnel through this single 3-method boundary.
+ */
+function makeQueueSink<A, E>(queue: Queue.Queue<A, E | Cause.Done>) {
+	return {
+		emit: (value: A): boolean => Queue.offerUnsafe(queue, value),
+		fail: (error: E): boolean => Queue.failCauseUnsafe(queue, Cause.fail(error)),
+		end: (): boolean => Queue.endUnsafe(queue),
+	};
+}
+
 /** Converts any Chord `Watchable<T>` or `NativeWatchable<T>` into an Effect `Stream`. */
 export function watchWatchable<T>(
 	source: Watchable<T> | NativeWatchable<T>,
 ): Stream.Stream<T, ChordErrorValue> {
 	return Stream.callback<T, ChordErrorValue>((queue) =>
 		Effect.gen(function* () {
+			const sink = makeQueueSink(queue);
 			const ac = new AbortController();
-			let activeHandle: { stop(): Promise<unknown> } | undefined;
 
-			yield* Effect.addFinalizer(() =>
-				Effect.sync(() => {
-					ac.abort();
-					void activeHandle?.stop();
+			const handle = yield* Effect.uninterruptibleMask((restore) =>
+				Effect.gen(function* () {
+					const h = yield* restore(
+						Effect.tryPromise({
+							try: (signal) => source.watch(withAbortSignal(signal, BACKGROUND_CONTEXT)),
+							catch: toChordError,
+						}),
+					);
+					yield* Effect.addFinalizer(() =>
+						Effect.sync(() => {
+							ac.abort();
+							void h.stop();
+						}),
+					);
+					return h;
 				}),
 			);
 
-			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
-			void source
-				.watch(ctx)
-				.then((handle) => {
-					if (ac.signal.aborted) {
-						void handle.stop();
-						return;
-					}
-					activeHandle = handle;
-					Queue.offerUnsafe(queue, handle.value);
-					void handle.closed.then((end) => {
-						if (ac.signal.aborted) return;
-						if (end.kind === "failed") {
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
-						} else {
-							Queue.endUnsafe(queue);
-						}
-					});
-					handle.start(async (call) => {
-						if (ac.signal.aborted) return;
-						if (call.kind === "value") {
-							Queue.offerUnsafe(queue, call.value);
-						} else {
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
-						}
-					});
-				})
-				.catch((err) => {
-					if (!ac.signal.aborted) Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
-				});
+			yield* Queue.offer(queue, handle.value);
+
+			void handle.closed.then((end) => {
+				if (ac.signal.aborted) return;
+				if (end.kind === "failed") {
+					sink.fail(toChordError(end.error));
+				} else {
+					sink.end();
+				}
+			});
+			handle.start(async (call) => {
+				if (ac.signal.aborted) return;
+				if (call.kind === "value") {
+					sink.emit(call.value);
+				} else {
+					sink.fail(toChordError(call.error));
+				}
+			});
 		}),
 	);
 }
@@ -300,23 +315,22 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 ): Stream.Stream<ChordSnapshot<C, R>, ChordErrorValue, PiHost> {
 	const raw = Stream.callback<WatchEvent<ChordSnapshot<C, R>>, ChordErrorValue, PiHost>((queue) =>
 		Effect.gen(function* () {
+			const sink = makeQueueSink(queue);
 			const host = yield* PiHost;
 			const ac = new AbortController();
 			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
 			const follow = options.follow;
 
-			let ref: Reference<C>;
-			try {
-				ref = host.hold(
-					contract,
-					params,
-					ctx,
-					follow !== undefined && follow.length > 0 ? { follow } : undefined,
-				);
-			} catch (err) {
-				Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
-				return;
-			}
+			const ref = yield* Effect.try({
+				try: () =>
+					host.hold(
+						contract,
+						params,
+						ctx,
+						follow !== undefined && follow.length > 0 ? { follow } : undefined,
+					),
+				catch: toChordError,
+			});
 
 			const memberWatches = new Map<string, { readonly member: object; readonly stop: () => void }>();
 			let stateStop: (() => void) | undefined;
@@ -371,7 +385,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 								if (mac.signal.aborted || closed) return;
 								if (memberWatches.get(name) === entry) memberWatches.delete(name);
 								if (end.kind === "failed") {
-									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+									sink.fail(toChordError(end.error));
 								} else {
 									evaluate();
 								}
@@ -380,7 +394,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 								if (mac.signal.aborted || closed) return;
 								if (call.kind === "failed") {
 									if (memberWatches.get(name) === entry) memberWatches.delete(name);
-									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
+									sink.fail(toChordError(call.error));
 								} else {
 									evaluate();
 								}
@@ -390,7 +404,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 							if (memberWatches.get(name) === entry) memberWatches.delete(name);
 							if (mac.signal.aborted || closed) return;
 							if (isChordError(err) && err.code === "not_ready") return;
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+							sink.fail(toChordError(err));
 						});
 				}
 			};
@@ -401,7 +415,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				if (state.kind === "loading") {
 					if (wasLive) {
 						isReconnecting = true;
-						Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+						sink.emit({ _tag: "Reconnecting" });
 					}
 					return;
 				}
@@ -409,22 +423,22 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 					if (state.cause.kind === "transient" || state.cause.kind === "waiting") {
 						if (wasLive) {
 							isReconnecting = true;
-							Queue.offerUnsafe(queue, { _tag: "Reconnecting" });
+							sink.emit({ _tag: "Reconnecting" });
 						}
 						return;
 					}
 					if (state.cause.kind === "denied") {
-						Queue.offerUnsafe(queue, {
+						sink.emit({
 							_tag: "Revoked",
 							error: toChordUnavailable(state.cause.error),
 						});
 						return;
 					}
-					Queue.failCauseUnsafe(queue, Cause.fail(toChordError(state.cause.error)));
+					sink.fail(toChordError(state.cause.error));
 					return;
 				}
 				if (state.kind === "ended") {
-					Queue.offerUnsafe(queue, { _tag: "Revoked", error: toChordUnavailable(state.error) });
+					sink.emit({ _tag: "Revoked", error: toChordUnavailable(state.error) });
 					return;
 				}
 
@@ -435,7 +449,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 				for (const name of options.read) {
 					const m = members[name];
 					if (m === undefined) {
-						Queue.offerUnsafe(queue, {
+						sink.emit({
 							_tag: "Revoked",
 							error: new ChordUnavailableError({ message: `Member "${name}" is not granted` }),
 						});
@@ -447,7 +461,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 						data[name] = v;
 					} catch (err) {
 						if (isChordError(err) && err.code === "not_ready") return;
-						Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+						sink.fail(toChordError(err));
 						return;
 					}
 				}
@@ -472,7 +486,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 					data: data as ChordSnapshot<C, R>["data"],
 					can: buildCanMap(contract, granted),
 				};
-				Queue.offerUnsafe(queue, { _tag: "Value", value: snapshot });
+				sink.emit({ _tag: "Value", value: snapshot });
 			};
 
 			// Follow `ref.state` immediately.
@@ -491,12 +505,12 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 						if (end.kind === "failed") {
 							const err = toChordError(end.error);
 							if (err._tag === "ChordUnavailableError") {
-								Queue.offerUnsafe(queue, { _tag: "Revoked", error: err });
+								sink.emit({ _tag: "Revoked", error: err });
 							} else {
-								Queue.failCauseUnsafe(queue, Cause.fail(err));
+								sink.fail(err);
 							}
 						} else {
-							Queue.endUnsafe(queue);
+							sink.end();
 						}
 					});
 					h.start(async () => {
@@ -504,7 +518,7 @@ export function watchHold<C extends Contract, const R extends readonly StateName
 					});
 				})
 				.catch((err) => {
-					if (!closed) Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+					if (!closed) sink.fail(toChordError(err));
 				});
 		}),
 	);
@@ -657,6 +671,7 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 ): Stream.Stream<EventPayloadOf<C, E>, ChordErrorValue, PiHost> {
 	return Stream.callback<EventPayloadOf<C, E>, ChordErrorValue, PiHost>((queue) =>
 		Effect.gen(function* () {
+			const sink = makeQueueSink(queue);
 			const host = yield* PiHost;
 			const ref = yield* Effect.acquireRelease(
 				Effect.try({
@@ -667,7 +682,6 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 			);
 
 			const ac = new AbortController();
-			let stateHandle: { stop(): Promise<unknown> } | undefined;
 			let activeMember: EventMember<EventPayloadOf<C, E>> | undefined;
 			let activeSub: { stop(): void | Promise<unknown>; readonly closed?: Promise<unknown> } | undefined;
 			let activeSubAc: AbortController | undefined;
@@ -687,7 +701,6 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 				Effect.sync(() => {
 					ac.abort();
 					stopSub();
-					void stateHandle?.stop();
 				}),
 			);
 
@@ -697,13 +710,10 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 				)[eventName];
 				if (member === undefined) {
 					stopSub();
-					Queue.failCauseUnsafe(
-						queue,
-						Cause.fail(
-							new ChordUnavailableError({
-								message: `Event "${eventName}" is not granted`,
-							}),
-						),
+					sink.fail(
+						new ChordUnavailableError({
+							message: `Event "${eventName}" is not granted`,
+						}),
 					);
 					return;
 				}
@@ -720,7 +730,7 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 				void member
 					.on(async (envelope) => {
 						if (!ac.signal.aborted && !subAc.signal.aborted) {
-							Queue.offerUnsafe(queue, envelope.value);
+							sink.emit(envelope.value);
 						}
 					}, subCtx)
 					.then((sub) => {
@@ -738,7 +748,7 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 								activeSub = undefined;
 								activeSubAc = undefined;
 								if (end.kind === "failed") {
-									Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
+									sink.fail(toChordError(end.error));
 								} else if (ref.state.value.kind === "live") {
 									// Member subscription ended while ref stayed live: re-attach if still granted
 									// (e.g. host object rebuild), or fail unavailable if the tick was revoked.
@@ -747,13 +757,10 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 									if (stillGranted) {
 										attach();
 									} else {
-										Queue.failCauseUnsafe(
-											queue,
-											Cause.fail(
-												new ChordUnavailableError({
-													message: `Event "${eventName}" is no longer granted`,
-												}),
-											),
+										sink.fail(
+											new ChordUnavailableError({
+												message: `Event "${eventName}" is no longer granted`,
+											}),
 										);
 									}
 								}
@@ -765,7 +772,7 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 							activeMember = undefined;
 							activeSub = undefined;
 							activeSubAc = undefined;
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+							sink.fail(toChordError(err));
 						}
 					});
 			};
@@ -783,62 +790,66 @@ export function subscribeEvent<C extends Contract, E extends EventNameOf<C>>(
 					case "failed":
 						if (state.cause.kind === "denied") {
 							stopSub();
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.cause.error)));
+							sink.fail(toChordUnavailable(state.cause.error));
 						} else if (state.cause.kind === "broken") {
 							stopSub();
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(state.cause.error)));
+							sink.fail(toChordError(state.cause.error));
 						}
 						// transient / waiting: keep the `EventMember.on` listener bound across reconnects
 						break;
 					case "ended":
 						stopSub();
 						if (isChordError(state.error, "released") || isChordError(state.error, "aborted")) {
-							Queue.endUnsafe(queue);
+							sink.end();
 						} else {
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordUnavailable(state.error)));
+							sink.fail(toChordUnavailable(state.error));
 						}
 						break;
 				}
 			};
 
-			const ctx = withAbortSignal(ac.signal, BACKGROUND_CONTEXT);
-			void ref.state
-				.watch(ctx)
-				.then((h) => {
-					if (ac.signal.aborted) {
-						void h.stop();
-						return;
-					}
-					stateHandle = h;
-					handleState(h.value);
-					void h.closed.then((end) => {
-						if (ac.signal.aborted) return;
-						stopSub();
-						if (end.kind === "failed") {
-							if (isChordError(end.error, "released") || isChordError(end.error, "aborted")) {
-								Queue.endUnsafe(queue);
-							} else {
-								Queue.failCauseUnsafe(queue, Cause.fail(toChordError(end.error)));
-							}
-						} else {
-							Queue.endUnsafe(queue);
-						}
-					});
-					h.start(async (call) => {
-						if (ac.signal.aborted) return;
-						if (call.kind === "value") {
-							handleState(call.value);
-						} else {
+			const stateHandle = yield* Effect.uninterruptibleMask((restore) =>
+				Effect.gen(function* () {
+					const h = yield* restore(
+						Effect.tryPromise({
+							try: (signal) => ref.state.watch(withAbortSignal(signal, BACKGROUND_CONTEXT)),
+							catch: toChordError,
+						}),
+					);
+					yield* Effect.addFinalizer(() =>
+						Effect.sync(() => {
+							ac.abort();
 							stopSub();
-							Queue.failCauseUnsafe(queue, Cause.fail(toChordError(call.error)));
-						}
-					});
-				})
-				.catch((err) => {
-					if (!ac.signal.aborted) {
-						Queue.failCauseUnsafe(queue, Cause.fail(toChordError(err)));
+							void h.stop();
+						}),
+					);
+					return h;
+				}),
+			);
+
+			handleState(stateHandle.value);
+			void stateHandle.closed.then((end) => {
+				if (ac.signal.aborted) return;
+				stopSub();
+				if (end.kind === "failed") {
+					if (isChordError(end.error, "released") || isChordError(end.error, "aborted")) {
+						sink.end();
+					} else {
+						sink.fail(toChordError(end.error));
 					}
-				});
+				} else {
+					sink.end();
+				}
+			});
+			stateHandle.start(async (call) => {
+				if (ac.signal.aborted) return;
+				if (call.kind === "value") {
+					handleState(call.value);
+				} else {
+					stopSub();
+					sink.fail(toChordError(call.error));
+				}
+			});
 		}),
 	);
 }
