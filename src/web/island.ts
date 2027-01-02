@@ -300,6 +300,11 @@ export function EffectIsland<Comp extends AnyMountableComponent>(
 					onEmit: (ev: unknown) => latestOnEmitRef.current?.(ev as ComponentEventsOf<Comp>),
 				},
 			).pipe(
+				// Provide `AtomRegistry` & `Reactivity` on the outer mount fiber so root
+				// components declaring `reads: { theme: PiTheme, ... }` find an already-ready
+				// `AtomRegistry` above them before `Component.provide`'s child layer settles.
+				Effect.provideService(AtomRegistry.AtomRegistry, tier.atomRegistry),
+				Effect.provideService(Reactivity.Reactivity, tier.reactivity),
 				Effect.provideService(MessageLog.MessageLog, islandMessageLog),
 				Effect.provideService(
 					BrowserHost.Controllables,

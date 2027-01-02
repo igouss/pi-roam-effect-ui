@@ -75,7 +75,7 @@ import {
 } from "../src/chord/index.ts";
 import { serveDomainThing } from "../src/domain/server.ts";
 import { effectRuntime } from "../src/server/index.ts";
-import { createHostTier } from "../src/web/host-tier.ts";
+import { createHostTier, PiConnection, PiTheme } from "../src/web/host-tier.ts";
 import { EffectIsland } from "../src/web/island.ts";
 import { defineEffectTool } from "../src/worker/index.ts";
 
@@ -601,6 +601,47 @@ describe("Error handling & fault isolation across Chord, Server, Worker, Domain,
 			const alert = dom.window.document.querySelector("[role='alert']");
 			assert.ok(alert, "Expected EffectIsland to render an error alert when root init fails");
 			assert.match(alert.textContent ?? "", /Failed to mount BrokenIsland.*Simulated init failure/);
+
+			// 3. Root EffectIsland declaring `reads: { theme: PiTheme, connection: PiConnection }`
+			// must find AtomRegistry ready above it on mount (never "no AtomRegistry is provided above it").
+			const ThemeReaderIsland = Html.component({
+				name: "ThemeReaderIsland",
+				props: Schema.Struct({}),
+				model: Schema.Struct({}),
+				message: Schema.Never,
+				reads: {
+					theme: PiTheme,
+					connection: PiConnection,
+				},
+			}).make({
+				init: () => ({}),
+				update: () => ({}),
+				view: (h) =>
+					h.div.attr("data-testid", "theme-reader").children(
+						`${h.reads.theme.mode}:${h.reads.connection}`,
+					),
+			});
+
+			await act(async () => {
+				root.render(
+					createElement(
+						HostProvider,
+						{ host: pageHost as never },
+						createElement(EffectIsland, {
+							component: ThemeReaderIsland,
+							props: {},
+							tier,
+							inspect: false,
+						}),
+					),
+				);
+			});
+			await act(async () => {
+				await new Promise((r) => setTimeout(r, 40));
+			});
+			const themeNode = dom.window.document.querySelector("[data-testid='theme-reader']");
+			assert.ok(themeNode, "Expected root island with reads: { theme, connection } to mount cleanly");
+			assert.match(themeNode.textContent ?? "", /^(light|dark):/);
 
 			// Unmount cleanly and dispose tier (must also dispose healthy sibling despite broken sink's throwing dispose).
 			await act(async () => {
