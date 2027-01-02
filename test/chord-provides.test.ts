@@ -208,9 +208,7 @@ describe("What Pi Roam / Chord provides to Effect (via `igouss-effect-ui`)", () 
 		assert.equal(qSnap.data.count, 0);
 
 		const nextVal = await Effect.runPromise(
-			callHold<typeof SharedCounter, "inc", number>(SharedCounter, { id: "c1" }, "inc", 9).pipe(
-				Effect.provide(hostLayer),
-			),
+			callHold(SharedCounter, { id: "c1" }, "inc", 9).pipe(Effect.provide(hostLayer)),
 		);
 		assert.equal(nextVal, 9);
 
@@ -756,11 +754,7 @@ describe("What Pi Roam / Chord provides to Effect (via `igouss-effect-ui`)", () 
 
 		// Browser pushes a live WireEntry batch over `/chord` (zero localhost TCP ports!).
 		const ingestRes = await Effect.runPromise(
-			callHold<
-				typeof EffectUiInspector.contract,
-				"ingestWireBatch",
-				{ acceptedCount: number; lastIngestedSeq: number }
-			>(EffectUiInspector.contract, { workspace: n.pi, thing: inspectorId }, "ingestWireBatch", {
+			callHold(EffectUiInspector.contract, { workspace: n.pi, thing: inspectorId }, "ingestWireBatch", {
 				session: "page-1:StudioMain",
 				app: "StudioMain",
 				batch: [

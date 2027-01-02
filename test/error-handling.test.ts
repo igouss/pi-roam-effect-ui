@@ -165,7 +165,7 @@ describe("Error handling & fault isolation across Chord, Server, Worker, Domain,
 			{
 				loading: () => "loading",
 				unavailable: () => "unavail",
-				failed: (e) => `defect:${(e as ChordFailedError).message}`,
+				failed: (e) => `defect:${e.message}`,
 				ready: () => "ready",
 			},
 		);

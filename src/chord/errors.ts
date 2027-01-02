@@ -2,6 +2,7 @@
 // messages and localized `MessageData` envelopes.
 
 import {
+	type ChordErrorCode,
 	isChordError,
 	type Language,
 	type MessageData,
@@ -11,11 +12,11 @@ import {
 import * as Schema from "effect/Schema";
 import { PiMessageDataSchema } from "../schema.ts";
 
-const isTaggedChordError = (
+const isTaggedChordError = <Tag extends "ChordUnavailableError" | "ChordFailedError">(
 	error: unknown,
-	tag: "ChordUnavailableError" | "ChordFailedError",
+	tag: Tag,
 ): error is {
-	readonly _tag: "ChordUnavailableError" | "ChordFailedError";
+	readonly _tag: Tag;
 	readonly message: string;
 	readonly code?: string | undefined;
 	readonly i18n?: MessageData | undefined;
@@ -103,7 +104,7 @@ export class ChordFailedError extends Schema.TaggedError<ChordFailedError>()(
 export type ChordErrorValue = ChordUnavailableError | ChordFailedError;
 
 // Actual `ChordErrorCode` values representing denial, revocation, or absence.
-const UNAVAILABLE_CODES = new Set(["forbidden", "gone"]);
+const UNAVAILABLE_CODES: ReadonlySet<ChordErrorCode> = new Set<ChordErrorCode>(["forbidden", "gone"]);
 
 const extractErrorCode = (error: unknown): string | undefined => {
 	if (isChordError(error)) return error.code;

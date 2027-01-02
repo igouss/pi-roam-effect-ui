@@ -62,7 +62,31 @@ export class PiWorker extends ContextTag.Service<PiWorker, PiWorkerService>()("i
  * Defines a Pi Roam Code Mode tool using `effect/Schema` + `Effect`.
  * Validates `kebab-case` verb naming, compiles schemas via `toPiSchema`,
  * bridges `context.abortSignal` -> `Fiber.interrupt`, and provides `PiWorker`.
+ * Requires `runtime` at compile time whenever `run` requires services beyond
+ * `PiWorker | CurrentChordCtx`.
  */
+export function defineEffectTool<In extends Schema.Top, Out extends Schema.Top, E = unknown>(
+	spec: {
+		readonly name: string;
+		readonly description: string;
+		readonly input: In;
+		readonly output: Out;
+		readonly scope?: "main" | undefined;
+		readonly run: (input: In["Type"]) => Effect.Effect<Out["Type"], E, PiWorker | CurrentChordCtx>;
+	},
+	runtime?: ManagedRuntime.ManagedRuntime<never, never>,
+): CodeModeTool;
+export function defineEffectTool<In extends Schema.Top, Out extends Schema.Top, E, R>(
+	spec: {
+		readonly name: string;
+		readonly description: string;
+		readonly input: In;
+		readonly output: Out;
+		readonly scope?: "main" | undefined;
+		readonly run: (input: In["Type"]) => Effect.Effect<Out["Type"], E, R | PiWorker | CurrentChordCtx>;
+	},
+	runtime: ManagedRuntime.ManagedRuntime<Exclude<R, PiWorker | CurrentChordCtx>, never>,
+): CodeModeTool;
 export function defineEffectTool<
 	In extends Schema.Top,
 	Out extends Schema.Top,
@@ -79,7 +103,7 @@ export function defineEffectTool<
 			input: In["Type"],
 		) => Effect.Effect<Out["Type"], E, R | PiWorker | CurrentChordCtx>;
 	},
-	runtime?: ManagedRuntime.ManagedRuntime<R, never>,
+	runtime?: ManagedRuntime.ManagedRuntime<never, never>,
 ): CodeModeTool {
 	if (!KEBAB_CASE.test(spec.name)) {
 		throw new Error(`defineEffectTool: tool name "${spec.name}" must be kebab-case`);
@@ -113,11 +137,17 @@ export function defineEffectTool<
 			);
 
 			try {
-				const value = await runChordEffect<Out["Type"], E, R | CurrentChordCtx>(
-					context,
-					program as Effect.Effect<Out["Type"], E, R | CurrentChordCtx>,
-					runtime as ManagedRuntime.ManagedRuntime<Exclude<R | CurrentChordCtx, CurrentChordCtx>, never> | undefined,
-				);
+				const value =
+					runtime !== undefined
+						? await runChordEffect<Out["Type"], E, Exclude<R, PiWorker> | CurrentChordCtx>(
+								context,
+								program as Effect.Effect<Out["Type"], E, Exclude<R, PiWorker> | CurrentChordCtx>,
+								runtime as ManagedRuntime.ManagedRuntime<Exclude<Exclude<R, PiWorker> | CurrentChordCtx, CurrentChordCtx>, never>,
+							)
+						: await runChordEffect<Out["Type"], E>(
+								context,
+								program as Effect.Effect<Out["Type"], E, CurrentChordCtx>,
+							);
 				return answered(value as JsonValue);
 			} catch (err) {
 				// Pi Roam harness convention: rethrow aborts so the runtime recognizes cancellation
@@ -192,9 +222,11 @@ export function callWorkerThingMethod<
 	objects: SessionObjects,
 	target: { readonly thing?: IdOf<K> | undefined; readonly workspace?: WorkspaceId | undefined },
 	methodName: M,
-	args: MethodArgsOf<K["contract"], M>,
-	options?: { readonly deniedMessage?: string | undefined },
+	...rest: [MethodArgsOf<K["contract"], M>] extends [undefined]
+		? [args?: undefined, options?: { readonly deniedMessage?: string | undefined }]
+		: [args: MethodArgsOf<K["contract"], M>, options?: { readonly deniedMessage?: string | undefined }]
 ): Effect.Effect<MethodResultOf<K["contract"], M>, Error | ChordError | PluginError, PiWorker> {
+	const [args, options] = rest;
 	return withWorkerThing(kind, objects, target, async (ref, ctx) => {
 		const fn = (ref as unknown as Readonly<Record<string, unknown>>)[methodName];
 		if (typeof fn !== "function") {
@@ -203,7 +235,9 @@ export function callWorkerThingMethod<
 					formatMissingMemberPermission(kind, "Method", methodName),
 			);
 		}
-		return (fn as (a: unknown, c: typeof ctx) => Promise<MethodResultOf<K["contract"], M>>)(args, ctx);
+		return args === undefined
+			? (fn as (c: typeof ctx) => Promise<MethodResultOf<K["contract"], M>>)(ctx)
+			: (fn as (a: unknown, c: typeof ctx) => Promise<MethodResultOf<K["contract"], M>>)(args, ctx);
 	});
 }
 
@@ -239,10 +273,10 @@ export function readWorkerThingState<
  * Registers a Pi Roam `thingHarness` part whose `ready` / `effect` callbacks
  * run Effect programs bound to the harness context's `abortSignal`.
  */
-export function registerEffectHarness(
+export function registerEffectHarness<K extends AnyKind>(
 	self: FacetSelf,
-	kind: AnyKind,
-	build: (things: readonly HeldThing[], objects: SessionObjects) => {
+	kind: K,
+	build: (things: readonly HeldThing<K>[], objects: SessionObjects) => {
 		readonly part: Omit<HarnessPart, "ready" | "effect">;
 		readonly ready?: ((ctx: Context) => Effect.Effect<void, unknown, CurrentChordCtx>) | undefined;
 		readonly effect?: ((ctx: Context) => Effect.Effect<void, unknown, CurrentChordCtx>) | undefined;

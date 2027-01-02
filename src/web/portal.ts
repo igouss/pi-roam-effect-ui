@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Component from "effect/ui/Component";
+import type * as Html from "effect/ui/html/Html";
 import * as Mount from "effect/ui/Mount";
 import type { ComponentType } from "react";
 
@@ -116,10 +117,11 @@ export const ReactPortalMount = Mount.make(
 /**
  * Wraps ANY React component (`BoltIcon`, `TextEditor`, `Notice`, `Chip`, ...)
  * as a pure-`.ts` Effect UI view helper that mounts inline via React `createPortal`.
+ * Preserves the full Effect UI element type and `PortalRegistry` requirement.
  */
 export function reactPortal<P extends object>(Component: ComponentType<P>) {
-	return <H extends { readonly span: { readonly attr: (k: string, v: string) => any } }>(
-		h: H,
+	return <Msg>(
+		h: Html.H<Msg>,
 		...args: {} extends P ? [props?: P] : [props: P]
 	) =>
 		h.span

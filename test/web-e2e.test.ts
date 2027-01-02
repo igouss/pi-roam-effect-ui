@@ -13,7 +13,8 @@ import * as Effect from "effect/Effect";
 // @ts-expect-error -- jsdom has no bundled .d.ts
 import { JSDOM } from "jsdom";
 import { SmokeDocSettings, smokeWeb } from "../examples/smoke-consumer/web.ts";
-import { DomainRejected } from "../src/domain/types.ts";
+import { TitleEmpty } from "../examples/smoke-consumer/domain.ts";
+import { domainRejected } from "../src/domain/types.ts";
 import { HtmlLocator, HtmlScene } from "../src/testing/index.ts";
 
 registerHooks({
@@ -71,10 +72,7 @@ describe("Headless Effect UI HtmlScene (zero React, zero DOM)", () => {
 						.click(HtmlLocator.role("button", { name: "Save" }))
 						.fail(
 							smokeWeb.commands.ConfigureSmokeDoc,
-							new DomainRejected({
-								command: "ConfigureSmokeDoc",
-								rejection: { _tag: "TitleEmpty" },
-							}) as any,
+							domainRejected("ConfigureSmokeDoc", new TitleEmpty()),
 						)
 						.expect(HtmlLocator.role("alert"))
 						.toHaveText("Title cannot be empty.");

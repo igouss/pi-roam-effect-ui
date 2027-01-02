@@ -28,7 +28,9 @@ export {
 	toChordUnavailable,
 } from "./errors.ts";
 export {
+	type ChordCommandService,
 	ChordErrorSchema,
+	type ChordQueryService,
 	chordEventSubscription,
 	DEFAULT_CHORD_TTL,
 	makeChordCommand,

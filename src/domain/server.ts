@@ -8,9 +8,12 @@
 import {
 	BACKGROUND_CONTEXT,
 	ChordError,
+	type Contract,
 	type Ctx,
+	type EpochMs,
 	type FacetHost,
 	type FacetSelf,
+	type IdOf,
 	invalid,
 	isChordError,
 	type JsonValue,
@@ -19,11 +22,14 @@ import {
 	reportError,
 	reportWarning,
 	type ThingId,
+	type ThingKind,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { setRowFacts, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
+import type * as Schema from "effect/Schema";
 import { CurrentChordCtx, runChordEffect } from "../chord/bridge.ts";
 import { type EffectRuntimeHandle, effectRuntime } from "../server/index.ts";
 import {
@@ -35,8 +41,14 @@ import {
 } from "./execute.ts";
 import {
 	CurrentThingCall,
-	type DomainThing,
+	type DomainAggregateClass,
+	type DomainEventsOf,
+	type DomainThingCarrier,
+	type DomainThingMeta,
+	type DomainViewClass,
+	type DomainViewsStateOf,
 	type DomainWireOutcome,
+	domainMetaOf,
 	type ThingCallInfo,
 } from "./types.ts";
 
@@ -44,50 +56,88 @@ const MAX_OCC_ATTEMPTS = 8;
 
 const OCC_CONFLICT = Symbol("eui.occ-conflict");
 
-export interface ServeDomainThingOptions<R = never> {
+export interface ServeDomainThingOptions<
+	Views extends Readonly<Record<string, DomainViewClass>> = Readonly<Record<string, DomainViewClass>>,
+	Agg extends DomainAggregateClass = DomainAggregateClass,
+	Input extends Schema.Top = Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, Schema.Top>>,
+	Id extends ThingId = ThingId,
+	R = never,
+> {
 	/** Optional Effect Layer hosted in one Chord `contribute(...)` object (only registered when provided). */
 	readonly layer?: Layer.Layer<R, never, never> | undefined;
-	/** Optional hook computing Pi Roam `ThingsList` row facts (`summary` / `attention`) from the current views. */
+	/** Optional hook computing Pi Roam `ThingsList` row facts (`touchedAt` / `summary` / `attention`) from the current views. */
 	readonly rowFacts?:
 		| ((args: {
 				readonly workspace: WorkspaceId;
-				readonly thing: ThingId;
-				readonly views: Readonly<Record<string, unknown>>;
-		  }) => { readonly summary?: Record<string, JsonValue> | null; readonly attention?: "none" | "working" | "needs-you" | "failed" } | undefined)
+				readonly thing: Id;
+				readonly views: DomainViewsStateOf<Views>;
+		  }) =>
+				| {
+						readonly touchedAt?: EpochMs | undefined;
+						readonly summary?: Record<string, JsonValue> | null | undefined;
+						readonly attention?: "none" | "working" | "needs-you" | "failed" | undefined;
+				  }
+				| undefined)
 		| undefined;
-	/** Optional hook notified after domain events commit (receives `emit(channel, payload)` for declared Chord push events). */
+	/** Optional hook notified after domain events commit (receives typed `emit(channel, payload)` for declared Chord push events). */
 	readonly onCommittedEvents?:
 		| ((args: {
 				readonly workspace: WorkspaceId;
-				readonly thing: ThingId;
-				readonly events: ReadonlyArray<{ readonly _tag: string }>;
-				readonly views: Readonly<Record<string, unknown>>;
-				readonly emit: (channel: string, payload: unknown) => void;
+				readonly thing: Id;
+				readonly events: ReadonlyArray<DomainEventsOf<Agg>>;
+				readonly views: DomainViewsStateOf<Views>;
+				readonly emit: <E extends keyof Events & string>(channel: E, payload: Events[E]["Type"]) => void;
 		  }) => Effect.Effect<void, unknown, R | CurrentChordCtx> | void | Promise<void>)
 		| undefined;
 	readonly onMaking?:
-		| ((args: { readonly workspace: WorkspaceId; readonly thing: ThingId; readonly input: unknown }) =>
+		| ((args: { readonly workspace: WorkspaceId; readonly thing: Id; readonly input: Input["Type"] }) =>
 				Effect.Effect<void, unknown, R | CurrentChordCtx> | void | Promise<void>)
 		| undefined;
 	readonly onMade?:
-		| ((args: { readonly workspace: WorkspaceId; readonly thing: ThingId; readonly input: unknown }) =>
+		| ((args: { readonly workspace: WorkspaceId; readonly thing: Id; readonly input: Input["Type"] }) =>
 				Effect.Effect<void, unknown, R | CurrentChordCtx> | void | Promise<void>)
 		| undefined;
 	readonly onDeleted?:
-		| ((args: { readonly thing: ThingId }) =>
+		| ((args: { readonly thing: Id }) =>
 				Effect.Effect<void, unknown, R | CurrentChordCtx> | void | Promise<void>)
 		| undefined;
 }
 
-function buildInitialSnapshot(dt: DomainThing, thingId: ThingId, input: unknown): DomainStoreSnapshot {
-	const { aggregate, views, initialEvents, storeVersion } = dt.domain;
+function buildInitialSnapshot<
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>>,
+	IdField extends string,
+	Ticks extends string,
+	Name extends string,
+>(
+	meta: DomainThingMeta<Agg, Views, Input, Events, IdField, Ticks, Name>,
+	thingId: ThingId,
+	input: Input["Type"],
+): DomainStoreSnapshot {
+	const { aggregate, views, initialEvents, storeVersion } = meta;
 	const events = initialEvents !== undefined ? initialEvents(thingId, input) : [];
-	let state = aggregate.definition.initial;
-	for (const ev of events) {
-		const evolve = aggregate.definition.evolve[ev._tag];
-		if (evolve !== undefined) state = evolve(state, ev);
-	}
 	const nowUtc = Date.now();
+	const at = DateTime.makeUnsafe(nowUtc);
+	let state = aggregate.definition.initial;
+	for (let i = 0; i < events.length; i += 1) {
+		const ev = events[i]!;
+		const evolve = aggregate.definition.evolve[ev._tag] as
+			| ((s: unknown, e: unknown, env: unknown) => unknown)
+			| undefined;
+		if (evolve !== undefined) {
+			state = evolve(state, ev, {
+				id: thingId,
+				stream: `${aggregate.aggregateName}/${thingId}`,
+				seq: i + 1,
+				at,
+				commandId: "",
+				correlationId: "",
+			});
+		}
+	}
 	const viewValues: Record<string, unknown> = {};
 	for (const [key, viewCls] of Object.entries(views)) {
 		viewValues[key] = foldViewEvents(aggregate, viewCls, viewCls.definition.initial, events, thingId, 0, nowUtc);
@@ -118,7 +168,11 @@ async function runOptionalHook<R>(
 ): Promise<void> {
 	if (result === undefined) return;
 	if (Effect.isEffect(result)) {
-		await runChordEffect(ctx, result as Effect.Effect<void, unknown, R | CurrentChordCtx>, runtime?.get());
+		if (runtime !== undefined) {
+			await runtime.run(ctx, result as Effect.Effect<void, unknown, R | CurrentChordCtx>);
+		} else {
+			await runChordEffect(ctx, result as Effect.Effect<void, unknown, CurrentChordCtx>);
+		}
 		return;
 	}
 	await result;
@@ -127,15 +181,73 @@ async function runOptionalHook<R>(
 /**
  * Serves a `DomainThing` on Pi Roam's `thingServer`, persisting `{ version, state, views }`
  * in `thingValue` with a sync fast path on `Documents.line` and bounded OCC retries for
- * Effectful commands.
+ * Effectful commands. Preserves full `Views`, `Events`, `Input`, and `Id` types on all hooks
+ * and requires `options.layer` at compile time whenever hooks require Effect services `R`.
  */
-export function serveDomainThing<R = never>(
+export function serveDomainThing<
+	C extends Contract,
+	I,
+	F,
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>>,
+	IdField extends string,
+	Ticks extends string,
+	Name extends string,
+>(
 	host: FacetHost<PiRoamPrincipal>,
 	_self: FacetSelf,
-	domainThing: DomainThing,
-	options?: ServeDomainThingOptions<R>,
+	domainThing: ThingKind<C, I, F> & DomainThingCarrier<Agg, Views, Input, Events, IdField, Ticks, Name>,
+	options?: ServeDomainThingOptions<Views, Agg, Input, Events, IdOf<ThingKind<C, I, F>>, never>,
+): void;
+export function serveDomainThing<
+	C extends Contract,
+	I,
+	F,
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>>,
+	IdField extends string,
+	Ticks extends string,
+	Name extends string,
+	R,
+>(
+	host: FacetHost<PiRoamPrincipal>,
+	_self: FacetSelf,
+	domainThing: ThingKind<C, I, F> & DomainThingCarrier<Agg, Views, Input, Events, IdField, Ticks, Name>,
+	options: ServeDomainThingOptions<Views, Agg, Input, Events, IdOf<ThingKind<C, I, F>>, R> & {
+		readonly layer: Layer.Layer<R, never, never>;
+	},
+): void;
+export function serveDomainThing<
+	C extends Contract,
+	I,
+	F,
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>>,
+	IdField extends string,
+	Ticks extends string,
+	Name extends string,
+	R = never,
+>(
+	host: FacetHost<PiRoamPrincipal>,
+	_self: FacetSelf,
+	domainThing: ThingKind<C, I, F> & DomainThingCarrier<Agg, Views, Input, Events, IdField, Ticks, Name>,
+	optionsArg?:
+		| ServeDomainThingOptions<Views, Agg, Input, Events, IdOf<ThingKind<C, I, F>>, never>
+		| (ServeDomainThingOptions<Views, Agg, Input, Events, IdOf<ThingKind<C, I, F>>, R> & {
+				readonly layer: Layer.Layer<R, never, never>;
+		  }),
 ): void {
-	const { aggregate, idField, views, commandMeta, storeValue, events: declaredEvents } = domainThing.domain;
+	const options = optionsArg as
+		| ServeDomainThingOptions<Views, Agg, Input, Events, IdOf<ThingKind<C, I, F>>, R>
+		| undefined;
+	const meta = domainMetaOf(domainThing);
+	const { aggregate, idField, views, commandMeta, storeValue, events: declaredEvents } = meta;
 	const runtime =
 		options?.layer !== undefined
 			? effectRuntime<R>(host, `${domainThing.name}.runtime`, options.layer)
@@ -152,16 +264,20 @@ export function serveDomainThing<R = never>(
 
 	const publishRowFacts = async (
 		workspace: WorkspaceId,
-		thing: ThingId,
+		thing: IdOf<ThingKind<C, I, F>>,
 		viewValues: Readonly<Record<string, unknown>>,
 		ctx: Ctx<PiRoamPrincipal>,
 	) => {
 		if (options?.rowFacts === undefined) return;
 		try {
-			const facts = options.rowFacts({ workspace, thing, views: viewValues });
+			const facts = options.rowFacts({
+				workspace,
+				thing,
+				views: viewValues as DomainViewsStateOf<Views>,
+			});
 			if (facts === undefined) return;
 			const thingsRef = await ctx.get(Things, {});
-			await setRowFacts(thingsRef, domainThing, { row: thing, ...facts } as any, ctx);
+			await setRowFacts(thingsRef, domainThing, { row: thing, ...facts }, ctx);
 		} catch (err) {
 			if (ctx.abortSignal?.aborted !== true) {
 				reportError(`${domainThing.name}: setRowFacts failed`, err, ctx);
@@ -170,22 +286,30 @@ export function serveDomainThing<R = never>(
 	};
 
 	thingServer(host, domainThing, {
-		values: [storeValue as any],
+		values: [storeValue as never],
 
 		making: async ({ workspace, thing, input }, ctx) => {
 			if (options?.onMaking !== undefined) {
-				await runOptionalHook(ctx, options.onMaking({ workspace, thing, input }), runtime);
+				await runOptionalHook(
+					ctx,
+					options.onMaking({ workspace, thing, input: input as Input["Type"] }),
+					runtime,
+				);
 			}
-			const initial = buildInitialSnapshot(domainThing, thing, input);
+			const initial = buildInitialSnapshot(meta, thing, input as Input["Type"]);
 			await storeValue.start(thing, initial as unknown as JsonValue, ctx);
 		},
 
 		made: async ({ workspace, thing, input }, ctx) => {
 			if (options?.onMade !== undefined) {
-				await runOptionalHook(ctx, options.onMade({ workspace, thing, input }), runtime);
+				await runOptionalHook(
+					ctx,
+					options.onMade({ workspace, thing, input: input as Input["Type"] }),
+					runtime,
+				);
 			}
 			if (options?.rowFacts !== undefined) {
-				const initial = buildInitialSnapshot(domainThing, thing, input);
+				const initial = buildInitialSnapshot(meta, thing, input as Input["Type"]);
 				await publishRowFacts(workspace, thing, initial.views, ctx);
 			}
 		},
@@ -311,11 +435,16 @@ export function serveDomainThing<R = never>(
 								nowUtc,
 							).pipe(Effect.provideService(CurrentThingCall, callInfo));
 
-							const result = await runChordEffect(
-								ctx,
-								effect as Effect.Effect<DomainExecutionResult, Error, R | CurrentChordCtx>,
-								runtime?.get(),
-							);
+							const result =
+								runtime !== undefined
+									? await runtime.run(
+											ctx,
+											effect as Effect.Effect<DomainExecutionResult, Error, R | CurrentChordCtx>,
+										)
+									: await runChordEffect(
+											ctx,
+											effect as Effect.Effect<DomainExecutionResult, Error, CurrentChordCtx>,
+										);
 							if (result._tag === "Rejected") {
 								outcome = result;
 								committed = true;
@@ -369,9 +498,12 @@ export function serveDomainThing<R = never>(
 								options.onCommittedEvents({
 									workspace,
 									thing,
-									events: outcome.events,
-									views: outcome.views,
-									emit: emitChannel,
+									events: outcome.events as ReadonlyArray<DomainEventsOf<Agg>>,
+									views: outcome.views as DomainViewsStateOf<Views>,
+									emit: emitChannel as <E extends keyof Events & string>(
+										channel: E,
+										payload: Events[E]["Type"],
+									) => void,
 								}),
 								runtime,
 							);

@@ -165,7 +165,7 @@ describe("Codebase audit regression tests", () => {
 
 		// Bob subscribes to push events while Alice executes AddCard.
 		const bobEventsPromise = Effect.runPromise(
-			subscribeEvent(BoardThing.contract, { workspace: ws, thing: boardId }, "CardAdded" as never).pipe(
+			subscribeEvent(BoardThing.contract, { workspace: ws, thing: boardId }, "CardAdded").pipe(
 				Stream.take(1),
 				Stream.runCollect,
 				Effect.provide(Layer.succeed(PiHost, bobHost)),
@@ -178,7 +178,7 @@ describe("Codebase audit regression tests", () => {
 			callHold(
 				BoardThing.contract,
 				{ workspace: ws, thing: boardId },
-				"addCard" as never,
+				"addCard",
 				{ text: "From Alice" },
 			).pipe(Effect.provide(Layer.succeed(PiHost, aliceHost))),
 		);
@@ -186,7 +186,7 @@ describe("Codebase audit regression tests", () => {
 
 		const bobEvents = await bobEventsPromise;
 		assert.equal(bobEvents.length, 1);
-		assert.equal((bobEvents[0] as { readonly text?: string }).text, "From Alice");
+		assert.equal(bobEvents[0]?.text, "From Alice");
 	});
 
 	// 2. `watchHold` re-emits snapshot after transient drop even when state value is unchanged

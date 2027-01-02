@@ -73,33 +73,57 @@ export function effectRuntime<R>(
 
 	return {
 		get,
-		run: (ctx, effect) => runChordEffect(ctx, effect, get()),
+		run: <A, E>(ctx: Context, effect: Effect.Effect<A, E, R | CurrentChordCtx>) =>
+			runChordEffect<A, E, R | CurrentChordCtx>(
+				ctx,
+				effect,
+				get() as ManagedRuntime.ManagedRuntime<Exclude<R | CurrentChordCtx, CurrentChordCtx>, never>,
+			),
 	};
 }
 
 /** Implements a Chord job using Effects, bridging `ctx.abortSignal` -> `Fiber.interrupt`. */
+export function effectJob<A, R, S>(
+	spec: {
+		readonly run: (args: A, ctx: JobCtx<PiRoamPrincipal, S>) => Effect.Effect<R, unknown, CurrentChordCtx>;
+		readonly finish?:
+			| ((outcome: Outcome<A, R, S>, tx: Tx) => Effect.Effect<void, unknown, CurrentChordCtx> | void | Promise<void>)
+			| undefined;
+	},
+	runtime?: EffectRuntimeHandle<never>,
+): JobImplementation<A, R, S, PiRoamPrincipal>;
+export function effectJob<A, R, S, Env>(
+	spec: {
+		readonly run: (args: A, ctx: JobCtx<PiRoamPrincipal, S>) => Effect.Effect<R, unknown, Env | CurrentChordCtx>;
+		readonly finish?:
+			| ((outcome: Outcome<A, R, S>, tx: Tx) => Effect.Effect<void, unknown, Env | CurrentChordCtx> | void | Promise<void>)
+			| undefined;
+	},
+	runtime: EffectRuntimeHandle<Env>,
+): JobImplementation<A, R, S, PiRoamPrincipal>;
 export function effectJob<A, R, S, Env = never>(
 	spec: {
 		readonly run: (args: A, ctx: JobCtx<PiRoamPrincipal, S>) => Effect.Effect<R, unknown, Env | CurrentChordCtx>;
 		readonly finish?:
-			| ((outcome: Outcome<A, R, S>, tx: Tx) => Effect.Effect<void, unknown, Env> | void | Promise<void>)
+			| ((outcome: Outcome<A, R, S>, tx: Tx) => Effect.Effect<void, unknown, Env | CurrentChordCtx> | void | Promise<void>)
 			| undefined;
 	},
-	runtime?: EffectRuntimeHandle<Env>,
+	runtime?: EffectRuntimeHandle<never>,
 ): JobImplementation<A, R, S, PiRoamPrincipal> {
+	const typedRuntime = runtime as EffectRuntimeHandle<Env> | undefined;
+	const runWith = <T>(ctx: Context, effect: Effect.Effect<T, unknown, Env | CurrentChordCtx>): Promise<T> =>
+		typedRuntime !== undefined
+			? typedRuntime.run(ctx, effect)
+			: runChordEffect(ctx, effect as Effect.Effect<T, unknown, CurrentChordCtx>);
+
 	return {
-		run: (args, ctx) =>
-			runChordEffect(ctx, spec.run(args, ctx), runtime?.get()),
+		run: (args, ctx) => runWith(ctx, spec.run(args, ctx)),
 		...(spec.finish !== undefined
 			? {
 					finish: (outcome: Outcome<A, R, S>, tx: Tx) => {
 						const out = spec.finish!(outcome, tx);
 						if (Effect.isEffect(out)) {
-							return runChordEffect(
-								BACKGROUND_CONTEXT,
-								out as Effect.Effect<void, unknown, Env | CurrentChordCtx>,
-								runtime?.get(),
-							);
+							return runWith(BACKGROUND_CONTEXT, out);
 						}
 						return out;
 					},

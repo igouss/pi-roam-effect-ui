@@ -2,20 +2,23 @@
 // Code Mode agent tools backed by `defineEffectTool` + `callWorkerThingMethod`
 // (zero `any`, compile-time checked method signatures, automatic `forbidden` on missing ticks).
 
-import { defineFacet, type JsonValue } from "@earendil-works/pi-roam/v1";
+import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { thingTools } from "@earendil-works/pi-roam/v1/worker/harness";
 import * as Schema from "effect/Schema";
 import { PiJsonValueSchema } from "../../src/schema.ts";
 import { callWorkerThingMethod, defineEffectTool } from "../../src/worker/index.ts";
 import {
 	CountEntriesInputSchema,
+	CountEntriesResultSchema,
 	DiffStateInputSchema,
 	EffectUiInspector,
 	EmptyInputSchema,
 	FindInstancesInputSchema,
 	GetChainInputSchema,
+	GetChainResultSchema,
 	GetEntryInputSchema,
 	GetStateInputSchema,
+	InspectorControlResultSchema,
 	InspectorSessionSummarySchema,
 	ListEntriesInputSchema,
 	OptionalSessionInputSchema,
@@ -52,7 +55,7 @@ export default defineFacet((_host, self) => {
 				name: "count-entries",
 				description: "Count recorded Effect UI timeline entries by category.",
 				input: CountEntriesInputSchema,
-				output: PiJsonValueSchema,
+				output: CountEntriesResultSchema,
 				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "countEntries", input),
 			}),
 			defineEffectTool({
@@ -66,7 +69,7 @@ export default defineFacet((_host, self) => {
 				name: "get-chain",
 				description: "Return the causal chain (back and forward links) for a timeline entry seq.",
 				input: GetChainInputSchema,
-				output: PiJsonValueSchema,
+				output: GetChainResultSchema,
 				run: (input) => callWorkerThingMethod(EffectUiInspector, objects, {}, "getChain", input),
 			}),
 			defineEffectTool({
@@ -97,7 +100,7 @@ export default defineFacet((_host, self) => {
 					session: Schema.optional(Schema.String),
 					seq: Schema.Number,
 				}),
-				output: PiJsonValueSchema,
+				output: InspectorControlResultSchema,
 				run: (input) =>
 					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
 						...input,
@@ -108,7 +111,7 @@ export default defineFacet((_host, self) => {
 				name: "resume",
 				description: "Resume live rendering on a time-travel-paused browser page.",
 				input: OptionalSessionInputSchema,
-				output: PiJsonValueSchema,
+				output: InspectorControlResultSchema,
 				run: (input) =>
 					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
 						...input,
@@ -123,13 +126,13 @@ export default defineFacet((_host, self) => {
 					instance: Schema.Number,
 					messages: Schema.Array(PiJsonValueSchema),
 				}),
-				output: PiJsonValueSchema,
+				output: InspectorControlResultSchema,
 				run: (input) =>
 					callWorkerThingMethod(EffectUiInspector, objects, {}, "requestControl", {
 						...(input.session !== undefined ? { session: input.session } : {}),
 						kind: "dispatch" as const,
 						instance: input.instance,
-						messages: input.messages as JsonValue[],
+						messages: input.messages,
 					}),
 			}),
 		],

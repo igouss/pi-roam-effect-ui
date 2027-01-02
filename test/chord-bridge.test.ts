@@ -29,7 +29,11 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Command from "effect/ui/Command";
+import * as Component from "effect/ui/Component";
 import * as Query from "effect/ui/Query";
+import * as TestHost from "effect/ui/testing/TestHost";
+import * as UiSchema from "effect/ui/UiSchema";
 import {
 	ChordUnavailableError,
 	callHold,
@@ -165,9 +169,7 @@ describe("Thin Chord <-> Effect bridge (`src/chord/`)", () => {
 
 		await new Promise((r) => setTimeout(r, 40));
 		const nextVal = await Effect.runPromise(
-			callHold<typeof CounterContract, "add", number>(CounterContract, { id: "c1" }, "add", 5).pipe(
-				Effect.provide(hostLayer),
-			),
+			callHold(CounterContract, { id: "c1" }, "add", 5).pipe(Effect.provide(hostLayer)),
 		);
 		assert.equal(nextVal, 5);
 
@@ -216,11 +218,49 @@ describe("Thin Chord <-> Effect bridge (`src/chord/`)", () => {
 		);
 		assert.equal(initial.data.count, 0);
 
+		const Msg = UiSchema.TaggedEnum({
+			Add: { delta: Schema.Int },
+			Added: { total: Schema.Int },
+			Failed: { message: Schema.String },
+		});
+		const Probe = Component.define({
+			name: "CounterBridgeProbe",
+			props: Schema.Struct({ id: Schema.String }),
+			model: Schema.Struct({ total: Schema.NullOr(Schema.Int) }),
+			message: Msg,
+		}).make({
+			init: () => ({ total: null }),
+			update: ($, m) =>
+				Msg.match(m, {
+					Add: ({ delta }) =>
+						$.run(
+							AddCmd.make({ id: $.props.id, delta }).pipe(
+								Command.match({
+									onSuccess: (total) => Msg.Added({ total }),
+									onFailure: (err) => Msg.Failed({ message: err.message }),
+								}),
+							),
+						),
+					Added: ({ total }) => $.evolve({ total }),
+					Failed: () => $,
+				}),
+			view: (h, model) => h.el("span", String(model.total ?? "")),
+		});
+
 		const added = await Effect.runPromise(
 			Effect.gen(function* () {
-				const fn = yield* AddCmd;
-				return yield* fn({ id: "q1", delta: 7 });
-			}).pipe(Effect.provide(layer)),
+				const root = yield* TestHost.mount(Probe, { id: "q1" });
+				root.send(Msg.Add({ delta: 7 }));
+				yield* TestHost.settle;
+				yield* Effect.promise(() => new Promise((r) => setTimeout(r, 40)));
+				yield* TestHost.settle;
+				return root.model()?.total;
+			}).pipe(
+				Effect.scoped,
+				Effect.provide(
+					Layer.mergeAll(TestHost.layer(), AddCmd.live.pipe(Layer.provide(Layer.succeed(PiHost, pair.client)))),
+				),
+			),
 		);
 		assert.equal(added, 7);
 

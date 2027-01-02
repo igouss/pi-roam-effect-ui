@@ -24,12 +24,31 @@ import { PiThingIdSchema, PiWorkspaceIdSchema } from "../schema.ts";
 import { predictDomainView } from "./execute.ts";
 import {
 	type DomainAggregateClass,
+	type DomainCommandFieldsOf,
+	type DomainCommandRejectionOf,
+	type DomainCommandReplyOf,
+	type DomainCommandsOf,
+	type DomainCommandTagOf,
 	DomainRejected,
 	type DomainRejectedOf,
-	type DomainThingMeta,
+	type DomainThingCarrier,
 	type DomainViewClass,
+	type DomainViewStateOf,
 	type DomainWireOutcome,
+	domainMetaOf,
 } from "./types.ts";
+
+declare const DomainViewQueryServiceTypeId: unique symbol;
+/** Nominal Effect service identity for a `domainThingWeb` view query. */
+export interface DomainViewQueryService<Name extends string> {
+	readonly [DomainViewQueryServiceTypeId]: Name;
+}
+
+declare const DomainWebCommandServiceTypeId: unique symbol;
+/** Nominal Effect service identity for a `domainThingWeb` command. */
+export interface DomainWebCommandService<Name extends string> {
+	readonly [DomainWebCommandServiceTypeId]: Name;
+}
 
 /** Failure union for a DomainThing web command: typed domain rejection OR Chord error. */
 export type DomainCommandFailure<Rej = unknown> = DomainRejectedOf<Rej> | ChordErrorValue;
@@ -50,50 +69,22 @@ export interface DomainViewSnapshot<V, Ticks extends string = string> {
 	readonly can: Readonly<Record<Ticks, boolean>>;
 }
 
-type ViewStateOfClass<V> = V extends { readonly "~state": infer St }
-	? St
-	: V extends { readonly State: infer S extends Schema.Top }
-		? S["Type"]
-		: unknown;
-
-type CommandsOfAgg<Agg> = Agg extends { readonly definition: { readonly commands: ReadonlyArray<infer C> } }
-	? C
-	: never;
-
-type CommandTag<C> = C extends { readonly tag: infer T extends string } ? T : never;
-
-type CommandRejectionOf<C> = C extends { readonly rejects: ReadonlyArray<infer R> }
-	? R extends { readonly Type: infer Inst }
-		? Inst
-		: R extends new (...args: any[]) => infer Inst
-			? Inst
-			: never
-	: never;
-
-type CommandReplyOf<C> = C extends { readonly reply: infer R extends Schema.Top } ? R["Type"] : unknown;
-
-type CommandFieldsOf<C, IdField extends string> = C extends { readonly Type: infer T }
-	? Omit<T, "_tag" | IdField>
-	: C extends new (...args: any[]) => infer T
-		? Omit<T, "_tag" | IdField>
-		: Record<string, unknown>;
-
 type DomainQueryArgsSchema = Schema.Struct<{
 	readonly workspace: typeof PiWorkspaceIdSchema;
 	readonly thing: typeof PiThingIdSchema;
 }>;
 
-export type DomainViewQuery<V, Ticks extends string = string> = Query.StreamService<
-	any,
-	string,
+export type DomainViewQuery<Name extends string, V, Ticks extends string = string> = Query.StreamService<
+	DomainViewQueryService<Name>,
+	Name,
 	DomainQueryArgsSchema,
 	Schema.Codec<DomainViewSnapshot<V, Ticks>>,
 	typeof ChordErrorSchema
 >;
 
-export type DomainWebCommand<Args, Reply, Rej> = Command.Service<
-	any,
-	string,
+export type DomainWebCommand<Name extends string, Args, Reply, Rej> = Command.Service<
+	DomainWebCommandService<Name>,
+	Name,
 	{ readonly workspace: WorkspaceId; readonly thing: ThingId } & Args,
 	Schema.Codec<Reply>,
 	false,
@@ -101,21 +92,32 @@ export type DomainWebCommand<Args, Reply, Rej> = Command.Service<
 	never
 >;
 
+/** Union of all nominal query and command services provided by `domainThingWeb(thing).layer`. */
+export type DomainThingWebServices<
+	ThingName extends string,
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+> =
+	| DomainViewQueryService<`${ThingName}/${keyof Views & string}`>
+	| DomainWebCommandService<`${ThingName}/${DomainCommandTagOf<DomainCommandsOf<Agg>>}`>;
+
 export interface DomainThingWebClient<
 	Agg extends DomainAggregateClass,
 	Views extends Readonly<Record<string, DomainViewClass>>,
 	Events extends Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
 	Ticks extends string = string,
+	ThingName extends string = string,
 > {
 	readonly queries: {
-		readonly [K in keyof Views]: DomainViewQuery<ViewStateOfClass<Views[K]>, Ticks>;
+		readonly [K in keyof Views & string]: DomainViewQuery<`${ThingName}/${K}`, DomainViewStateOf<Views[K]>, Ticks>;
 	};
 	readonly commands: {
-		readonly [C in CommandsOfAgg<Agg> as CommandTag<C>]: DomainWebCommand<
-			CommandFieldsOf<C, IdField>,
-			CommandReplyOf<C>,
-			CommandRejectionOf<C>
+		readonly [C in DomainCommandsOf<Agg> as DomainCommandTagOf<C>]: DomainWebCommand<
+			`${ThingName}/${DomainCommandTagOf<C>}`,
+			DomainCommandFieldsOf<C, IdField>,
+			DomainCommandReplyOf<C>,
+			DomainCommandRejectionOf<C>
 		>;
 	};
 	readonly subscriptions: {
@@ -126,17 +128,25 @@ export interface DomainThingWebClient<
 			readonly onError?: ((error: ChordErrorValue) => ErrMsg) | undefined;
 		}) => Subscription.Subscription<Msg | ErrMsg, PiHost>;
 	};
-	readonly layer: Layer.Layer<any, never, PiHost>;
+	readonly layer: Layer.Layer<DomainThingWebServices<ThingName, Agg, Views>, never, PiHost>;
 }
 
 const DomainCommandErrorSchema = Schema.Union([DomainRejected, ChordErrorSchema]);
 
+type ErasedViewQuery = Query.StreamService<
+	DomainViewQueryService<string>,
+	string,
+	DomainQueryArgsSchema,
+	Schema.Codec<DomainViewSnapshot<unknown>>,
+	typeof ChordErrorSchema
+>;
+
 /** Memoized per-DomainThing query classes so calling `domainThingWeb` twice never collides on Query names. */
-const queryCache = new WeakMap<object, ReadonlyMap<string, any>>();
+const queryCache = new WeakMap<object, ReadonlyMap<string, ErasedViewQuery>>();
 
 /**
  * Derives fully wired Effect UI `queries`, `commands`, `subscriptions`, and a
- * combined `layer` for a `DomainThing`.
+ * nominally-typed `layer` for a `DomainThing` (zero `any` service erasure).
  */
 export function domainThingWeb<
 	Agg extends DomainAggregateClass,
@@ -145,23 +155,22 @@ export function domainThingWeb<
 	Events extends Readonly<Record<string, Schema.Top>>,
 	IdField extends string = string,
 	Ticks extends string = string,
+	ThingName extends string = string,
 >(
-	domainThing: {
-		readonly contract: Contract;
-		readonly domain: DomainThingMeta<Agg, Views, Input, Events, IdField, Ticks>;
-	},
+	domainThing: DomainThingCarrier<Agg, Views, Input, Events, IdField, Ticks, ThingName>,
 	options?: DomainThingWebOptions,
-): DomainThingWebClient<Agg, Views, Events, IdField, Ticks> {
-	const { name, aggregate, idField, viewMeta, commandMeta, events } = domainThing.domain;
+): DomainThingWebClient<Agg, Views, Events, IdField, Ticks, ThingName> {
+	const { name, aggregate, idField, viewMeta, commandMeta, events } = domainMetaOf(domainThing);
 	const mode = options?.mode ?? "queue";
 	const usePredict = options?.optimistic === "predict";
 
 	// 1. Queries: memoized `Query.StreamService` per view streaming directly from `watchHold`.
 	let existingQueries = queryCache.get(domainThing);
 	if (existingQueries === undefined) {
-		const created = new Map<string, any>();
+		const created = new Map<string, ErasedViewQuery>();
 		for (const [viewKey] of viewMeta.entries()) {
-			const ViewQuery = Query.StreamService<any>()(`${name}/${viewKey}`, {
+			const queryName: string = `${name}/${viewKey}`;
+			const ViewQuery = Query.StreamService<DomainViewQueryService<string>>()(queryName, {
 				args: {
 					workspace: PiWorkspaceIdSchema,
 					thing: PiThingIdSchema,
@@ -178,8 +187,8 @@ export function domainThingWeb<
 		queryCache.set(domainThing, created);
 	}
 
-	const queries: Record<string, any> = {};
-	const layers: Layer.Layer<any, never, PiHost>[] = [];
+	const queries: Record<string, ErasedViewQuery> = {};
+	const layers: Array<Layer.Layer<never, never, PiHost>> = [];
 
 	for (const [viewKey, ViewQuery] of existingQueries.entries()) {
 		queries[viewKey] = ViewQuery;
@@ -196,7 +205,7 @@ export function domainThingWeb<
 	}
 
 	// 2. Commands: one `Command.Service` per aggregate command unwrapping `Accepted | Rejected`.
-	const commands: Record<string, any> = {};
+	const commands: Record<string, unknown> = {};
 	for (const [cmdTag, meta] of commandMeta.entries()) {
 		const cmdArgsFields: Schema.Struct.Fields = {
 			workspace: PiWorkspaceIdSchema,
@@ -204,7 +213,7 @@ export function domainThingWeb<
 			...meta.argsSchema.fields,
 		};
 
-		const CmdService = Command.Service<any>()(`${name}/${cmdTag}`, {
+		const CmdService = Command.Service<DomainWebCommandService<string>>()(`${name}/${cmdTag}`, {
 			args: cmdArgsFields,
 			success: Schema.Any,
 			error: DomainCommandErrorSchema,
@@ -219,17 +228,20 @@ export function domainThingWeb<
 								const vm = viewMeta.get(viewKey);
 								if (vm === undefined) continue;
 								patches.push(
-									ViewQuery.patch({ workspace, thing }, (snap: DomainViewSnapshot<unknown>) => {
-										const predicted = predictDomainView(
-											aggregate,
-											vm.cls,
-											snap.data,
-											meta.cls,
-											cmdInput,
-											String(thing),
-										);
-										return predicted !== undefined ? { ...snap, data: predicted } : snap;
-									}),
+									ViewQuery.patch(
+										{ workspace: workspace as WorkspaceId, thing: thing as ThingId },
+										(snap: DomainViewSnapshot<unknown>) => {
+											const predicted = predictDomainView(
+												aggregate,
+												vm.cls,
+												snap.data,
+												meta.cls,
+												cmdInput,
+												String(thing),
+											);
+											return predicted !== undefined ? { ...snap, data: predicted } : snap;
+										},
+									),
 								);
 							}
 							return patches;
@@ -245,10 +257,17 @@ export function domainThingWeb<
 					const host = yield* PiHost;
 					return (rawArgs: Record<string, unknown>) => {
 						const { workspace, thing, ...payload } = rawArgs;
-						return callHold<typeof domainThing.contract, never, DomainWireOutcome>(
+						return (
+							callHold as (
+								c: Contract,
+								p: Record<string, unknown>,
+								m: string,
+								a?: unknown,
+							) => Effect.Effect<DomainWireOutcome, ChordErrorValue, PiHost>
+						)(
 							domainThing.contract,
 							{ workspace: String(workspace), thing: String(thing) },
-							meta.methodName as never,
+							meta.methodName,
 							payload,
 						).pipe(
 							Effect.provideService(PiHost, host),
@@ -268,7 +287,7 @@ export function domainThingWeb<
 	}
 
 	// 3. Subscriptions: declared Chord push events.
-	const subscriptions: Record<string, any> = {};
+	const subscriptions: Record<string, unknown> = {};
 	for (const evKey of Object.keys(events)) {
 		subscriptions[evKey] = <Msg, ErrMsg = Msg>(args: {
 			readonly workspace: WorkspaceId;
@@ -287,16 +306,16 @@ export function domainThingWeb<
 			});
 	}
 
-	const layer = (layers.length === 0 ? Layer.empty : Layer.mergeAll(...(layers as [Layer.Layer<any, never, PiHost>, ...Layer.Layer<any, never, PiHost>[]]))) as Layer.Layer<
-		any,
-		never,
-		PiHost
-	>;
+	const layer = (
+		layers.length === 0
+			? Layer.empty
+			: Layer.mergeAll(...(layers as [Layer.Layer<never, never, PiHost>, ...Layer.Layer<never, never, PiHost>[]]))
+	) as Layer.Layer<DomainThingWebServices<ThingName, Agg, Views>, never, PiHost>;
 
 	return {
 		queries,
 		commands,
 		subscriptions,
 		layer,
-	} as unknown as DomainThingWebClient<Agg, Views, Events, IdField, Ticks>;
+	} as unknown as DomainThingWebClient<Agg, Views, Events, IdField, Ticks, ThingName>;
 }

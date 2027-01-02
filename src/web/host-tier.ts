@@ -40,6 +40,17 @@ import { DEFAULT_CHORD_TTL, isExpectedTeardownError, PiHost } from "../chord/ind
 
 const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
 
+interface GlobalPiAtomPair<Name extends string, T> {
+	readonly atom: Atom.Writable<T>;
+	readonly shared: UiAtom.Shared<Name, T>;
+}
+
+interface GlobalPiAtomStore {
+	language?: GlobalPiAtomPair<"pi.language", Language | undefined>;
+	theme?: GlobalPiAtomPair<"pi.theme", Theme>;
+	connection?: GlobalPiAtomPair<"pi.connection", ConnectionState>;
+}
+
 /**
  * Creates or retrieves a cross-bundle singleton `Atom.Writable` + `UiAtom.Shared` pair.
  * Because Chord bundles each plugin's `web.ts` separately, module-level `Atom.make`
@@ -47,25 +58,22 @@ const GLOBAL_ATOMS_KEY = Symbol.for("igouss.effect-ui/atoms/v1");
  * makes cross-bundle atom divergence unrepresentable.
  */
 function defineGlobalPiAtom<const Name extends string, T>(
-	slot: string,
+	slot: keyof GlobalPiAtomStore,
 	name: Name,
 	initial: T,
-): {
-	readonly atom: Atom.Writable<T>;
-	readonly shared: UiAtom.Shared<Name, T>;
-} {
+): GlobalPiAtomPair<Name, T> {
 	const g = globalThis as Record<PropertyKey, unknown>;
-	let store = g[GLOBAL_ATOMS_KEY] as Record<string, { readonly atom: Atom.Writable<any>; readonly shared: UiAtom.Shared<any, any> }> | undefined;
+	let store = g[GLOBAL_ATOMS_KEY] as GlobalPiAtomStore | undefined;
 	if (store === undefined) {
-		store = Object.create(null) as Record<string, { readonly atom: Atom.Writable<any>; readonly shared: UiAtom.Shared<any, any> }>;
+		store = Object.create(null) as GlobalPiAtomStore;
 		g[GLOBAL_ATOMS_KEY] = store;
 	}
-	const existing = store[slot];
+	const existing = store[slot] as GlobalPiAtomPair<Name, T> | undefined;
 	if (existing !== undefined) return existing;
 	const atom = Atom.make<T>(initial).pipe(Atom.keepAlive);
 	const shared = UiAtom.share(atom, { name });
-	const pair = { atom, shared };
-	store[slot] = pair;
+	const pair: GlobalPiAtomPair<Name, T> = { atom, shared };
+	(store as Record<keyof GlobalPiAtomStore, unknown>)[slot] = pair;
 	return pair;
 }
 
@@ -228,20 +236,8 @@ function createDebugSinkSlot(): DebugSinkSlot {
 
 	const logFailure = (entry: MessageLog.Entry) => {
 		if (entry._tag === "Failed" || entry._tag === "LayerFailed") {
-			const rawComp = (entry as { readonly component?: unknown }).component;
-			const label =
-				typeof rawComp === "string" && rawComp.length > 0
-					? rawComp
-					: rawComp !== null && (typeof rawComp === "object" || typeof rawComp === "function")
-						? ((rawComp as { readonly definition?: { readonly name?: string } }).definition?.name ??
-							entry.path ??
-							"Component")
-						: (entry.path ?? "Component");
-			reportError(
-				`effect-ui: ${label} (${entry._tag})`,
-				(entry as { readonly cause?: unknown }).cause ?? entry,
-				BACKGROUND_CONTEXT,
-			);
+			const label = entry.component.definition.name || entry.path || "Component";
+			reportError(`effect-ui: ${label} (${entry._tag})`, entry.cause, BACKGROUND_CONTEXT);
 		}
 	};
 

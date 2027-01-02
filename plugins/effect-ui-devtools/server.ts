@@ -354,9 +354,9 @@ export default defineFacet((host) => {
 					const s = resolveSession(session);
 					return {
 						seq,
-						back: s.back(seq),
-						forward: s.forward(seq),
-					} as unknown as JsonValue;
+						back: s.back(seq) as unknown as readonly JsonValue[],
+						forward: s.forward(seq) as unknown as readonly JsonValue[],
+					};
 				},
 
 				getState: async ({ session, instance, at, path }) => {
@@ -455,7 +455,7 @@ export default defineFacet((host) => {
 						if (input.kind === "resume") m.pausedAtSeq = null;
 						broadcastState();
 					}
-					return reply as unknown as JsonValue;
+					return reply;
 				},
 
 				replyControlResult: async (result) => {

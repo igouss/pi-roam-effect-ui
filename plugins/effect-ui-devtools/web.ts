@@ -3,12 +3,7 @@
 // React StrictMode) and mounts its Inspector & Settings views with
 // `inspect: false` so it never records itself.
 
-import {
-	defineFacet,
-	type ThingId,
-	Translations,
-	type WorkspaceId,
-} from "@earendil-works/pi-roam/v1";
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { MonitoringIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -39,7 +34,7 @@ import { messages } from "./messages.ts";
 const InspectorStateQuery = makeChordQuery("igouss.effect-ui-devtools/state", {
 	contract: EffectUiInspector.contract,
 	args: { workspace: PiWorkspaceIdSchema, thing: PiThingIdSchema },
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	read: ["config", "sessions", "pausedAtSeq", "lastIngestedSeq"] as const,
 });
 
@@ -51,7 +46,7 @@ const ConfigureInspector = makeChordCommand("igouss.effect-ui-devtools/configure
 		thing: PiThingIdSchema,
 		patch: InspectorConfigPatchSchema,
 	},
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	payload: ({ patch }) => patch,
 	success: InspectorConfigSchema,
 });
@@ -65,7 +60,7 @@ const ShowEntryCmd = makeChordCommand("igouss.effect-ui-devtools/showEntry", {
 		session: Schema.String,
 		seq: Schema.Number,
 	},
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	payload: ({ session, seq }) => ({ kind: "show-entry" as const, session, seq }),
 	success: InspectorControlResultSchema,
 });
@@ -78,7 +73,7 @@ const ResumeInspector = makeChordCommand("igouss.effect-ui-devtools/resume", {
 		thing: PiThingIdSchema,
 		session: Schema.optional(Schema.String),
 	},
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	payload: ({ session }) => ({ kind: "resume" as const, ...(session !== undefined ? { session } : {}) }),
 	success: InspectorControlResultSchema,
 });
@@ -91,7 +86,7 @@ const ClearSessionCmd = makeChordCommand("igouss.effect-ui-devtools/clearSession
 		thing: PiThingIdSchema,
 		session: Schema.String,
 	},
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	payload: ({ session }) => ({ session }),
 	success: Schema.Struct({ ok: Schema.Boolean }),
 });
@@ -105,7 +100,7 @@ const ListEntriesCmd = makeChordCommand("igouss.effect-ui-devtools/listEntries",
 		session: Schema.String,
 		limit: Schema.Number,
 	},
-	params: ({ workspace, thing }) => ({ workspace: workspace as WorkspaceId, thing: thing as ThingId }),
+	params: ({ workspace, thing }) => ({ workspace, thing }),
 	payload: ({ session, limit }) => ({ session, limit }),
 	success: Schema.Array(PiJsonValueSchema),
 });

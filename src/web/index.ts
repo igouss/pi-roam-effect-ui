@@ -1,7 +1,9 @@
 export {
+	type ChordCommandService,
 	ChordErrorSchema,
 	type ChordErrorValue,
 	ChordFailedError,
+	type ChordQueryService,
 	type ChordSnapshot,
 	ChordUnavailableError,
 	callHold,
@@ -56,12 +58,16 @@ export {
 	type ComponentEventsOf,
 	type ComponentMsgOf,
 	type ComponentPropsOf,
+	type ComponentRequirementsOf,
 	EffectIsland,
 	type EffectIslandProps,
 	effectView,
 	type IslandCommand,
 	type IslandExtraLayer,
+	type IslandLayerFor,
+	type IslandProvidedServices,
 	type IslandServices,
+	type MissingIslandServices,
 } from "./island.ts";
 export { makePiPageService, onPageSlot, PiPage, type PiPageService } from "./page.ts";
 export {

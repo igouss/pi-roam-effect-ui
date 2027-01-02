@@ -32,6 +32,7 @@ import {
 	callHold,
 	isChordUnavailableError,
 	isExpectedTeardownError,
+	type MethodArgsOf,
 	PiHost,
 	subscribeEvent,
 	watchHold,
@@ -46,13 +47,6 @@ import {
 } from "./contract.ts";
 
 const MAX_BUFFER = 500;
-
-interface RecordedState {
-	readonly path: string;
-	readonly seq: number;
-	readonly model: unknown;
-	readonly props?: unknown;
-}
 
 interface WebMcpModelContext {
 	registerTool?: (tool: {
@@ -111,14 +105,21 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 	const stops: Array<() => void> = [];
 	const activeFibers = new Set<Fiber.Fiber<unknown, unknown>>();
 
-	const runInspectorCall = (
-		method: "ingestWireBatch" | "reportSessionMeta" | "replyControlResult",
-		payload: unknown,
+	const runInspectorCall = <M extends "ingestWireBatch" | "reportSessionMeta" | "replyControlResult">(
+		method: M,
+		payload: MethodArgsOf<typeof EffectUiInspector.contract, M>,
 	): Promise<{ readonly ok: boolean }> => {
 		const params = inspectorParams;
 		if (params === undefined) return Promise.resolve({ ok: false });
 		return Effect.runPromise(
-			callHold(EffectUiInspector.contract, params, method, payload).pipe(
+			(
+				callHold as (
+					c: typeof EffectUiInspector.contract,
+					p: typeof params,
+					m: M,
+					a: MethodArgsOf<typeof EffectUiInspector.contract, M>,
+				) => Effect.Effect<unknown, unknown, PiHost>
+			)(EffectUiInspector.contract, params, method, payload).pipe(
 				Effect.provideService(PiHost, host),
 			),
 		).then(
@@ -230,29 +231,11 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 		const rawHistory: IslandSessionState["rawHistory"] = [];
 		const pendingWire: MessageLog.WireEntry[] = [];
 
-		const state: IslandSessionState = {
-			sessionId,
-			app,
-			scope,
-			controllables,
-			rawHistory,
-			pendingWire,
-			messageLog: MessageLog.noop,
-			controllablesBridge: {
-				register: (root) => {
-					controllables.add(root);
-					return () => {
-						controllables.delete(root);
-					};
-				},
-			},
-			disposed: false,
-		};
-
+		let islandDisposed = false;
 		const encodedLog = Effect.runSync(
 			MessageLog.makeEncoded((batch) =>
 				Effect.sync(() => {
-					if (disposed || state.disposed || !config.recordingEnabled) return;
+					if (disposed || islandDisposed || !config.recordingEnabled) return;
 					for (const entry of batch) {
 						const tagged = { ...entry, session: sessionId } as MessageLog.WireEntry;
 						pendingWire.push(tagged);
@@ -265,16 +248,18 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 
 		const messageLog: MessageLog.MessageLog = {
 			get enabled() {
-				return !disposed && !state.disposed && config.recordingEnabled;
+				return !disposed && !islandDisposed && config.recordingEnabled;
 			},
 			record: (entry) => {
-				if (disposed || state.disposed || !config.recordingEnabled) return;
+				if (disposed || islandDisposed || !config.recordingEnabled) return;
 				if (entry._tag === "Mounted" || entry._tag === "Update") {
-					const rec = entry as unknown as RecordedState;
 					rawHistory.push({
-						seq: rec.seq,
-						path: rec.path,
-						recorded: { model: rec.model, ...(rec.props !== undefined ? { props: rec.props } : {}) },
+						seq: entry.seq,
+						path: entry.path,
+						recorded: {
+							model: entry.model,
+							...(entry.props !== undefined ? { props: entry.props } : {}),
+						},
 					});
 					if (rawHistory.length > MAX_BUFFER) rawHistory.shift();
 				}
@@ -282,7 +267,30 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 			},
 		};
 
-		(state as { messageLog: MessageLog.MessageLog }).messageLog = messageLog;
+		const state: IslandSessionState = {
+			sessionId,
+			app,
+			scope,
+			controllables,
+			rawHistory,
+			pendingWire,
+			messageLog,
+			controllablesBridge: {
+				register: (root) => {
+					controllables.add(root);
+					return () => {
+						controllables.delete(root);
+					};
+				},
+			},
+			get disposed() {
+				return islandDisposed;
+			},
+			set disposed(v: boolean) {
+				islandDisposed = v;
+			},
+		};
+
 		islandSessions.set(sessionId, state);
 		pausedAtBySession.set(sessionId, null);
 		reportMeta(state, true);
@@ -389,11 +397,8 @@ export function createBrowserDevToolsSink(host: Host<PiRoamPrincipal>): BrowserD
 				return;
 			}
 
-			await reply(
-				false,
-				undefined,
-				`Unsupported control request kind "${String((req as { readonly kind?: unknown }).kind)}"`,
-			);
+			const _exhaustive: never = req.kind;
+			await reply(false, undefined, `Unsupported control request kind "${String(_exhaustive)}"`);
 		} catch (err) {
 			await reply(false, undefined, err instanceof Error ? err.message : String(err));
 		}

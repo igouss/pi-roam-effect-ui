@@ -1,23 +1,36 @@
 // Minimal testing helpers delegating to Effect UI's native `HtmlScene` / `TestQuery`
 // and Pi Roam's native `kindServer` / `withChordHost` — zero handwritten Chord mocks!
 
-import type { Language, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import type { AnyKind, Language, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { Links, PageSlot, SlotHandle, SlotValue } from "@earendil-works/pi-roam/v1/web";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Scheduler from "effect/Scheduler";
+import type * as Schema from "effect/Schema";
 import * as Query from "effect/ui/Query";
 import {
-	type DomainExecutionResult,
 	type DomainStoreSnapshot,
 	executeDomainCommand,
 	foldViewEvents,
 } from "../domain/execute.ts";
 import {
 	CurrentThingCall,
-	type DomainThing,
+	type DomainAggregateClass,
+	type DomainAggregateStateOf,
+	type DomainCommandFieldsOf,
+	type DomainCommandRejectionOf,
+	type DomainCommandReplyOf,
+	type DomainCommandsOf,
+	type DomainCommandTagOf,
+	type DomainEventsOf,
+	type DomainThingCarrier,
+	type DomainViewClass,
+	type DomainViewStateOf,
+	type DomainViewsStateOf,
+	domainMetaOf,
 	type ThingCallInfo,
 } from "../domain/types.ts";
 import { PiLanguageAtom } from "../web/host-tier.ts";
@@ -27,27 +40,67 @@ import { makePortalRegistry, PortalRegistry } from "../web/portal.ts";
 export { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 export { Locator, Scene, Story, TestHost, TestQuery } from "effect/ui/testing";
 
-/** Pure zero-mock in-memory test harness for a `DomainThing`. */
-export function makeDomainTestHarness(
-	domainThing: DomainThing,
+export type TypedDomainExecutionResult<
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Cmd,
+> =
+	| {
+			readonly _tag: "Accepted";
+			readonly version: number;
+			readonly state: DomainAggregateStateOf<Agg>;
+			readonly views: DomainViewsStateOf<Views>;
+			readonly events: ReadonlyArray<DomainEventsOf<Agg>>;
+			readonly reply: DomainCommandReplyOf<Cmd>;
+	  }
+	| {
+			readonly _tag: "Rejected";
+			readonly rejection: DomainCommandRejectionOf<Cmd>;
+	  };
+
+/** Pure zero-mock in-memory test harness for a `DomainThing` with full command/view/event typing. */
+export function makeDomainTestHarness<
+	Agg extends DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top,
+	Events extends Readonly<Record<string, Schema.Top>>,
+	IdField extends string,
+	Ticks extends string,
+	Name extends string,
+>(
+	domainThing: DomainThingCarrier<Agg, Views, Input, Events, IdField, Ticks, Name>,
 	options?: {
 		readonly workspace?: WorkspaceId | undefined;
 		readonly thing?: ThingId | undefined;
-		readonly input?: unknown;
+		readonly input?: Input["Type"] | undefined;
 		readonly nowUtc?: number | undefined;
 	},
 ) {
-	const { aggregate, idField, views, initialEvents, commandMeta, storeVersion } = domainThing.domain;
+	const meta = domainMetaOf(domainThing);
+	const { aggregate, idField, views, initialEvents, commandMeta, storeVersion } = meta;
 	const workspace = (options?.workspace ?? "ws-test") as WorkspaceId;
 	const thing = (options?.thing ?? "thing-test") as ThingId;
 	const startNow = options?.nowUtc ?? 1_700_000_000_000;
+	const startAt = DateTime.makeUnsafe(startNow);
 
 	const seedEvents =
 		initialEvents !== undefined && options?.input !== undefined ? initialEvents(thing, options.input) : [];
 	let initState = aggregate.definition.initial;
-	for (const ev of seedEvents) {
-		const evolve = aggregate.definition.evolve[ev._tag];
-		if (evolve !== undefined) initState = evolve(initState, ev);
+	for (let i = 0; i < seedEvents.length; i += 1) {
+		const ev = seedEvents[i]!;
+		const evolve = aggregate.definition.evolve[ev._tag] as
+			| ((s: unknown, e: unknown, env: unknown) => unknown)
+			| undefined;
+		if (evolve !== undefined) {
+			initState = evolve(initState, ev, {
+				id: thing,
+				stream: `${aggregate.aggregateName}/${thing}`,
+				seq: i + 1,
+				at: startAt,
+				commandId: "",
+				correlationId: "",
+			});
+		}
 	}
 	const initViews: Record<string, unknown> = {};
 	for (const [k, viewCls] of Object.entries(views)) {
@@ -61,32 +114,32 @@ export function makeDomainTestHarness(
 		views: initViews,
 	};
 
-	const committedEvents: Array<{ readonly _tag: string }> = [...seedEvents];
+	const committedEvents: Array<DomainEventsOf<Agg>> = [...(seedEvents as ReadonlyArray<DomainEventsOf<Agg>>)];
 
 	return {
 		get snapshot(): DomainStoreSnapshot {
 			return snapshot;
 		},
-		get state(): unknown {
-			return snapshot.state;
+		get state(): DomainAggregateStateOf<Agg> {
+			return snapshot.state as DomainAggregateStateOf<Agg>;
 		},
 		get version(): number {
 			return snapshot.version;
 		},
-		view<K extends string>(key: K): unknown {
-			return snapshot.views[key];
+		view<VKey extends keyof Views & string>(key: VKey): DomainViewStateOf<Views[VKey]> {
+			return snapshot.views[key] as DomainViewStateOf<Views[VKey]>;
 		},
-		get events(): ReadonlyArray<{ readonly _tag: string }> {
+		get events(): ReadonlyArray<DomainEventsOf<Agg>> {
 			return committedEvents;
 		},
-		async dispatch(
-			commandTag: string,
-			args: Record<string, unknown>,
+		async dispatch<Tag extends DomainCommandTagOf<DomainCommandsOf<Agg>>>(
+			commandTag: Tag,
+			args: DomainCommandFieldsOf<Extract<DomainCommandsOf<Agg>, { readonly tag: Tag }>, IdField>,
 			callOverrides?: Partial<ThingCallInfo>,
-		): Promise<DomainExecutionResult> {
-			const meta = commandMeta.get(commandTag);
-			if (meta === undefined) {
-				throw new Error(`Unknown command "${commandTag}" on "${domainThing.domain.name}"`);
+		): Promise<TypedDomainExecutionResult<Agg, Views, Extract<DomainCommandsOf<Agg>, { readonly tag: Tag }>>> {
+			const cmdMeta = commandMeta.get(commandTag);
+			if (cmdMeta === undefined) {
+				throw new Error(`Unknown command "${commandTag}" on "${meta.name}"`);
 			}
 			const nowUtc = callOverrides?.nowUtc ?? startNow;
 			const callInfo: ThingCallInfo = {
@@ -96,13 +149,13 @@ export function makeDomainTestHarness(
 				...(callOverrides?.person !== undefined ? { person: callOverrides.person } : {}),
 				nowUtc,
 			};
-			const cmdInstance = new meta.cls({ ...args, [idField]: thing });
+			const cmdInstance = new cmdMeta.cls({ ...(args as Record<string, unknown>), [idField]: thing });
 			const result = await Effect.runPromise(
 				executeDomainCommand<CurrentThingCall>(
 					aggregate,
 					views,
 					snapshot,
-					meta.cls,
+					cmdMeta.cls,
 					cmdInstance,
 					thing,
 					nowUtc,
@@ -115,9 +168,13 @@ export function makeDomainTestHarness(
 					state: result.state,
 					views: result.views,
 				};
-				committedEvents.push(...result.events);
+				committedEvents.push(...(result.events as ReadonlyArray<DomainEventsOf<Agg>>));
 			}
-			return result;
+			return result as unknown as TypedDomainExecutionResult<
+				Agg,
+				Views,
+				Extract<DomainCommandsOf<Agg>, { readonly tag: Tag }>
+			>;
 		},
 	};
 }

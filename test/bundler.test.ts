@@ -124,12 +124,37 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 				`${f}: Object.keys(ticksOf(...)) iterates numeric array indices; iterate info.name directly`,
 			);
 
-			// 4. Never erase `ThingKind` variance with `ThingKind<any` in `src/`.
+			// 4. Never erase `ThingKind` variance with `ThingKind<any` or `ThingKind<Contract, any` in `src/`.
 			if (f.startsWith("src/")) {
 				assert.equal(
-					codeOnly.includes("ThingKind<any"),
+					codeOnly.includes("ThingKind<any") || codeOnly.includes("ThingKind<Contract, any"),
 					false,
-					`${f}: ThingKind<any,...> breaks assignability to Pi Roam ThingKind; use ThingKind<Contract, ...>`,
+					`${f}: ThingKind<any,...> / ThingKind<Contract, any,...> breaks Pi Roam ThingKind typing; use ThingKind or AnyKind`,
+				);
+			}
+
+			// 4b. Never pollute Effect service/layer graphs with `Layer.Layer<any`,
+			//     `Query.StreamService<any`, `Command.Service<any`, or `FunctionComponent<unknown>`.
+			assert.equal(
+				/\bLayer\.Layer\s*<\s*any\b/.test(codeOnly),
+				false,
+				`${f}: Layer.Layer<any, ...> erases Effect service requirements; use nominal service tags and IslandExtraLayer/IslandLayerFor`,
+			);
+			assert.equal(
+				/\bQuery\.StreamService\s*<\s*any\b/.test(codeOnly),
+				false,
+				`${f}: Query.StreamService<any> erases query service identity; use a nominal service tag`,
+			);
+			assert.equal(
+				/\bCommand\.Service\s*<\s*any\b/.test(codeOnly),
+				false,
+				`${f}: Command.Service<any> erases command service identity; use a nominal service tag`,
+			);
+			if (f === "src/web/island.ts") {
+				assert.equal(
+					/\bFunctionComponent\s*<\s*unknown\s*>/.test(codeOnly),
+					false,
+					`${f}: effectView must return FunctionComponent<ComponentPropsOf<Comp>>, not FunctionComponent<unknown>`,
 				);
 			}
 
@@ -241,7 +266,7 @@ describe("Production Chord bundler & unbraided architecture invariants", () => {
 
 		let root: Root | undefined;
 		let pageHost: ReturnType<typeof createHost<PiRoamPrincipal>> | undefined;
-		let n: Awaited<ReturnType<typeof kindServer>> | undefined;
+		let n: Awaited<ReturnType<typeof kindServer<typeof SmokeDoc>>> | undefined;
 		let inspRef: { release(): void } | undefined;
 
 		t.after(async () => {

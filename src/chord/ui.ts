@@ -21,7 +21,9 @@ import {
 	callHold,
 	type EventNameOf,
 	type EventPayloadOf,
+	type MethodArgsOf,
 	type MethodNameOf,
+	type MethodResultOf,
 	PiHost,
 	type StateNameOf,
 	subscribeEvent,
@@ -34,6 +36,18 @@ import {
 	formatChordError,
 	isChordUnavailableError,
 } from "./errors.ts";
+
+declare const ChordQueryServiceTypeId: unique symbol;
+/** Nominal Effect service identity for a `makeChordQuery` service, keyed by its literal name. */
+export interface ChordQueryService<Name extends string> {
+	readonly [ChordQueryServiceTypeId]: Name;
+}
+
+declare const ChordCommandServiceTypeId: unique symbol;
+/** Nominal Effect service identity for a `makeChordCommand` service, keyed by its literal key. */
+export interface ChordCommandService<Key extends string> {
+	readonly [ChordCommandServiceTypeId]: Key;
+}
 
 /** Union schema for Chord query & command failures. */
 export const ChordErrorSchema = Schema.Union([ChordUnavailableError, ChordFailedError]);
@@ -50,7 +64,7 @@ export function matchChordQuery<A, E, Out1, Out2 = Out1, Out3 = Out1, Out4 = Out
 	handlers: {
 		readonly loading: () => Out1;
 		readonly unavailable: (error: ChordUnavailableError) => Out2;
-		readonly failed: (error: E) => Out3;
+		readonly failed: (error: Exclude<E, ChordUnavailableError> | ChordFailedError) => Out3;
 		readonly ready: (value: A, waiting: boolean) => Out4;
 	},
 ): Out1 | Out2 | Out3 | Out4 {
@@ -62,32 +76,26 @@ export function matchChordQuery<A, E, Out1, Out2 = Out1, Out3 = Out1, Out4 = Out
 		if (first !== undefined && first._tag === "Fail") {
 			const err = first.error;
 			if (isChordUnavailableError(err)) return handlers.unavailable(err);
-			return handlers.failed(err as E);
+			return handlers.failed(err as Exclude<E, ChordUnavailableError>);
 		}
 		if (first !== undefined && first._tag === "Die") {
-			return handlers.failed(
-				new ChordFailedError({ message: formatChordError(first.defect) }) as unknown as E,
-			);
+			return handlers.failed(new ChordFailedError({ message: formatChordError(first.defect) }));
 		}
 	}
-	return handlers.failed(
-		new ChordFailedError({ message: formatChordError(Cause.squash(cause)) }) as unknown as E,
-	);
+	return handlers.failed(new ChordFailedError({ message: formatChordError(Cause.squash(cause)) }));
 }
 
 /**
- * Creates a `Query.StreamService` backed by Chord's `watchHold` with a
- * companion `.live` Layer (`PiHost` -> `Self`). `Query.Cache` handles
- * deduplication, 30s linger (`idleTimeToLive`), `Query.reconnecting`, and
- * optimistic `Query.patch`.
+ * Creates a nominally-typed `Query.StreamService` backed by Chord's `watchHold`
+ * with a companion `.live` Layer (`PiHost` -> `ChordQueryService<Name>`).
+ * `Query.Cache` handles deduplication, 30s linger (`idleTimeToLive`),
+ * `Query.reconnecting`, and optimistic `Query.patch`.
  */
 export function makeChordQuery<
-	Self,
 	const Name extends string,
 	C extends Contract,
 	const R extends readonly StateNameOf<C>[],
 	const Args extends { readonly [x: string]: Query.Service.NoServices },
-	Success extends Schema.Top = Schema.Codec<ChordSnapshot<C, R>>,
 >(
 	name: Name,
 	options: {
@@ -96,17 +104,15 @@ export function makeChordQuery<
 		readonly params: (args: Schema.Struct<Args>["Type"]) => ParamsOf<C>;
 		readonly read: R;
 		readonly follow?: readonly FollowedName<C>[] | undefined;
-		readonly success?: Success | undefined;
+		readonly success?: Schema.Codec<ChordSnapshot<C, R>> | undefined;
 		/** Set `false` for presence-like contracts that must release immediately. */
 		readonly linger?: boolean | undefined;
 	},
 ) {
-	const successSchema = (options.success ??
-		(Schema.Any as unknown as Schema.Codec<ChordSnapshot<C, R>>)) as unknown as Schema.Codec<
-		ChordSnapshot<C, R>
-	>;
+	const successSchema: Schema.Codec<ChordSnapshot<C, R>> =
+		options.success ?? (Schema.Any as Schema.Codec<ChordSnapshot<C, R>>);
 
-	const Base = Query.StreamService<Self>()(name, {
+	const Base = Query.StreamService<ChordQueryService<Name>>()(name, {
 		args: options.args,
 		success: successSchema,
 		error: ChordErrorSchema,
@@ -127,12 +133,33 @@ export function makeChordQuery<
 	return ChordQuery;
 }
 
+type ChordCommandPayloadOption<
+	C extends Contract,
+	M extends MethodNameOf<C>,
+	Args extends Schema.Struct.Fields,
+> = [MethodArgsOf<C, M>] extends [undefined]
+	? { readonly payload?: undefined }
+	: unknown extends MethodArgsOf<C, M>
+		? { readonly payload?: ((args: Schema.Struct<Args>["Type"]) => unknown) | undefined }
+		: { readonly payload: (args: Schema.Struct<Args>["Type"]) => MethodArgsOf<C, M> };
+
+type CheckedCommandSuccess<
+	C extends Contract,
+	M extends MethodNameOf<C>,
+	Success extends Schema.Top,
+> = [MethodResultOf<C, M>] extends [Success["Type"]]
+	? Success
+	: Success & {
+			readonly "~error": "makeChordCommand success schema Type must accept contract method result";
+			readonly "~expected": MethodResultOf<C, M>;
+		};
+
 /**
- * Creates a `Command.Service` backed by Chord's `callHold` with a companion
- * `.live` Layer (`PiHost` -> `Self`).
+ * Creates a nominally-typed `Command.Service` backed by Chord's `callHold` with
+ * a companion `.live` Layer (`PiHost` -> `ChordCommandService<Key>`).
+ * Enforces contract method argument (`payload`) and result (`success`) types.
  */
 export function makeChordCommand<
-	Self,
 	const Key extends string,
 	C extends Contract,
 	M extends MethodNameOf<C>,
@@ -145,29 +172,41 @@ export function makeChordCommand<
 		readonly method: M;
 		readonly args: Args;
 		readonly params: (args: Schema.Struct<Args>["Type"]) => ParamsOf<C>;
-		readonly payload?: ((args: Schema.Struct<Args>["Type"]) => unknown) | undefined;
-		readonly success: Success;
+		readonly success: CheckedCommandSuccess<C, M, Success>;
 		readonly mode?: Command.Mode | undefined;
-	},
+	} & ChordCommandPayloadOption<C, M, Args>,
 ) {
-	const Base = Command.Service<Self>()(key, {
+	const Base = Command.Service<ChordCommandService<Key>>()(key, {
 		args: options.args,
-		success: options.success,
+		success: options.success as Success,
 		error: ChordErrorSchema,
 		mode: options.mode ?? "queue",
 	});
+
+	const getPayload = options.payload as ((args: Schema.Struct<Args>["Type"]) => unknown) | undefined;
 
 	class ChordCommand extends Base {
 		static readonly live = Base.toLayer(
 			Effect.gen(function* () {
 				const host = yield* PiHost;
-				return (args) =>
-					callHold<C, M, Success["Type"]>(
-						options.contract,
-						options.params(args as Schema.Struct<Args>["Type"]),
-						options.method,
-						options.payload !== undefined ? options.payload(args as Schema.Struct<Args>["Type"]) : undefined,
-					).pipe(Effect.provideService(PiHost, host));
+				return (args) => {
+					const typedArgs = args as Schema.Struct<Args>["Type"];
+					const params = options.params(typedArgs);
+					const effect =
+						getPayload !== undefined
+							? (callHold as (c: C, p: ParamsOf<C>, m: M, a?: unknown) => Effect.Effect<Success["Type"], ChordErrorValue, PiHost>)(
+									options.contract,
+									params,
+									options.method,
+									getPayload(typedArgs),
+								)
+							: (callHold as (c: C, p: ParamsOf<C>, m: M) => Effect.Effect<Success["Type"], ChordErrorValue, PiHost>)(
+									options.contract,
+									params,
+									options.method,
+								);
+					return effect.pipe(Effect.provideService(PiHost, host));
+				};
 			}),
 		);
 	}

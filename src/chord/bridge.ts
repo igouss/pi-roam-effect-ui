@@ -80,15 +80,21 @@ export type MethodNameOf<C extends Contract> = string extends C["name"]
 		}[keyof MembersOf<Reference<C>>] &
 			string;
 
-/** Input payload type of method `M` on contract `C`. */
-export type MethodArgsOf<C extends Contract, M extends MethodNameOf<C>> = string extends C["name"]
-	? unknown
-	: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends (
-				args: infer A,
-				ctx: Context,
-			) => Promise<unknown>
-		? A
-		: unknown;
+/** Input payload type of method `M` on contract `C` (`undefined` for nullary `nul()` methods). */
+export type MethodArgsOf<C extends Contract, M extends MethodNameOf<C>> = [M] extends [never]
+	? never
+	: string extends C["name"]
+		? unknown
+		: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends (
+					ctx: Context,
+				) => Promise<unknown>
+			? undefined
+			: NonNullable<MembersOf<Reference<C>>[M & keyof MembersOf<Reference<C>>]> extends (
+						args: infer A,
+						ctx: Context,
+					) => Promise<unknown>
+				? A
+				: never;
 
 /** Resolved result type of method `M` on contract `C`. */
 export type MethodResultOf<C extends Contract, M extends MethodNameOf<C>> = string extends C["name"]
@@ -125,11 +131,22 @@ export type ChordSnapshot<C extends Contract, R extends readonly StateNameOf<C>[
 /**
  * Runs an `Effect` inside a Chord callback, bridging `ctx.abortSignal` directly
  * to `Fiber.interruptFork` and providing `CurrentChordCtx`.
+ * Requires `runtime` at compile time whenever `R` includes services beyond `CurrentChordCtx`.
  */
+export function runChordEffect<A, E>(
+	ctx: Context,
+	effect: Effect.Effect<A, E, CurrentChordCtx>,
+	runtime?: ManagedRuntime.ManagedRuntime<never, never>,
+): Promise<A>;
 export function runChordEffect<A, E, R>(
 	ctx: Context,
 	effect: Effect.Effect<A, E, R>,
-	runtime?: ManagedRuntime.ManagedRuntime<Exclude<R, CurrentChordCtx>, never>,
+	runtime: ManagedRuntime.ManagedRuntime<Exclude<R, CurrentChordCtx>, never>,
+): Promise<A>;
+export function runChordEffect<A, E, R>(
+	ctx: Context,
+	effect: Effect.Effect<A, E, R>,
+	runtime?: ManagedRuntime.ManagedRuntime<never, never>,
 ): Promise<A> {
 	const signal = ctx.abortSignal;
 	if (signal?.aborted) {
@@ -144,9 +161,10 @@ export function runChordEffect<A, E, R>(
 		E,
 		Exclude<R, CurrentChordCtx>
 	>;
+	const typedRuntime = runtime as ManagedRuntime.ManagedRuntime<Exclude<R, CurrentChordCtx>, never> | undefined;
 	const fiber =
-		runtime !== undefined
-			? runtime.runFork(scoped)
+		typedRuntime !== undefined
+			? typedRuntime.runFork(scoped)
 			: Effect.runFork(scoped as Effect.Effect<A, E, never>);
 
 	return new Promise<A>((resolve, reject) => {
@@ -568,13 +586,20 @@ function waitLive<C extends Contract>(ref: Reference<C>): Effect.Effect<void, Ch
  * Takes a short-lived binding on Chord's shared `RemoteObject` (0 wire cost when
  * already held, and keeps the object alive until the call settles) and bridges
  * Effect interruption directly to `ctx.abortSignal`.
+ * Enforces `MethodArgsOf<C, M>` and returns `MethodResultOf<C, M>`.
  */
-export function callHold<C extends Contract, M extends MethodNameOf<C>, Res = unknown>(
+export function callHold<C extends Contract, M extends MethodNameOf<C>>(
 	contract: C,
 	params: ParamsOf<C>,
 	methodName: M,
-	args?: unknown,
-): Effect.Effect<Res, ChordErrorValue, PiHost> {
+	...argsTuple: [MethodArgsOf<C, M>] extends [undefined]
+		? [args?: undefined]
+		: unknown extends MethodArgsOf<C, M>
+			? [args?: unknown]
+			: [args: MethodArgsOf<C, M>]
+): Effect.Effect<MethodResultOf<C, M>, ChordErrorValue, PiHost> {
+	const args = argsTuple[0];
+	type Res = MethodResultOf<C, M>;
 	return Effect.scoped(
 		Effect.gen(function* () {
 			const host = yield* PiHost;

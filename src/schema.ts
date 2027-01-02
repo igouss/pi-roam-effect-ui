@@ -359,14 +359,28 @@ export function fromPiSchema<T>(
 	options?: { readonly identifier?: string },
 ): Schema.Codec<T, T, never, never> {
 	const base = Schema.declare<T>((u): u is T => checkValue(piSchema, u) === undefined);
-	const codec = (options?.identifier ? base.annotate({ identifier: options.identifier }) : base) as unknown as Schema.Codec<
-		T,
-		T,
-		never,
-		never
-	>;
+	const codec: Schema.Codec<T, T, never, never> = options?.identifier
+		? base.annotate({ identifier: options.identifier })
+		: base;
 	ORIGIN_PI_SCHEMAS.set(codec.ast, piSchema);
 	return codec;
+}
+
+function isJsonValue(u: unknown): u is JsonValue {
+	if (u === null) return true;
+	const t = typeof u;
+	if (t === "string" || t === "boolean") return true;
+	if (t === "number") return Number.isFinite(u);
+	if (Array.isArray(u)) return u.every(isJsonValue);
+	if (t === "object") {
+		const proto = Object.getPrototypeOf(u);
+		if (proto !== Object.prototype && proto !== null) return false;
+		for (const v of Object.values(u as Record<string, unknown>)) {
+			if (!isJsonValue(v)) return false;
+		}
+		return true;
+	}
+	return false;
 }
 
 /** Canonical lossless `effect/Schema` codecs for Pi Roam's built-in branded schemas. */
@@ -381,6 +395,10 @@ export const PiViewIdSchema = fromPiSchema(ViewId, { identifier: "ViewId" });
 export const PiEpochMsSchema = fromPiSchema(EpochMs, { identifier: "EpochMs" });
 export const PiKeptFromSchema = fromPiSchema(KeptFrom, { identifier: "KeptFrom" });
 export const PiMessageDataSchema = fromPiSchema(MessageSchema, { identifier: "MessageData" });
-export const PiJsonValueSchema = fromPiSchema(unknown() as unknown as PiSchema<JsonValue>, {
-	identifier: "JsonValue",
-});
+export const PiJsonValueSchema: Schema.Codec<JsonValue, JsonValue, never, never> = (() => {
+	const codec: Schema.Codec<JsonValue, JsonValue, never, never> = Schema.declare<JsonValue>(isJsonValue).annotate({
+		identifier: "JsonValue",
+	});
+	ORIGIN_PI_SCHEMAS.set(codec.ast, unknown());
+	return codec;
+})();

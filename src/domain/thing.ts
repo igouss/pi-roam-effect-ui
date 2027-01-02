@@ -2,7 +2,6 @@
 // a standard Pi Roam `ThingKind` with zero duplicated schemas.
 
 import {
-	type Contract,
 	event,
 	type EventDeclaration,
 	type JsonValue,
@@ -10,18 +9,23 @@ import {
 	method,
 	type Plugin,
 	type Schema as PiSchema,
+	type ThingId,
 	type ThingKind,
 	unknown,
 } from "@earendil-works/pi-roam/v1";
 import * as Schema from "effect/Schema";
 import { toPiSchema } from "../schema.ts";
-import type {
-	DomainAggregateClass,
-	DomainCommandClass,
-	DomainThing,
-	DomainThingMeta,
-	DomainTickConfig,
-	DomainViewClass,
+import {
+	attachDomainMeta,
+	type DomainAggregateClass,
+	type DomainCommandClass,
+	type DomainCommandsOf,
+	type DomainCommandTagOf,
+	type DomainEventsOf,
+	type DomainThingContract,
+	type DomainThingMeta,
+	type DomainTickConfig,
+	type DomainViewClass,
 } from "./types.ts";
 
 const lowerFirst = (s: string): string => (s.length === 0 ? s : s[0]!.toLowerCase() + s.slice(1));
@@ -29,7 +33,7 @@ const lowerFirst = (s: string): string => (s.length === 0 ? s : s[0]!.toLowerCas
 /** Builds the wire argument struct for a command, omitting `_tag` and the thing's `idField`. */
 function buildCommandArgsSchema(cmd: DomainCommandClass, idField: string): Schema.Struct<Schema.Struct.Fields> {
 	const fields: Record<string, Schema.Top> = {};
-	for (const [k, v] of Object.entries(cmd.fields)) {
+	for (const [k, v] of Object.entries(cmd.fields ?? {})) {
 		if (k === "_tag" || k === idField) continue;
 		fields[k] = v as Schema.Top;
 	}
@@ -62,20 +66,22 @@ function buildCommandOutcomeSchema(cmd: DomainCommandClass): {
 }
 
 export interface DefineDomainThingConfig<
+	Name extends string,
+	V extends number,
 	Agg extends DomainAggregateClass,
 	Views extends Readonly<Record<string, DomainViewClass>>,
 	Input extends Schema.Top,
 	Ticks extends Readonly<Record<string, DomainTickConfig>>,
-	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, never>>,
+	Events extends Readonly<Record<string, Schema.Top>> = Record<never, never>,
 	IdField extends string = string,
 > {
-	readonly name: string;
-	readonly version?: number | undefined;
+	readonly name: Name;
+	readonly version?: V | undefined;
 	readonly aggregate: Agg;
 	readonly idField: IdField;
 	readonly views: Views;
 	readonly input: Input;
-	readonly initialEvents?: ((id: string, input: Input["Type"]) => ReadonlyArray<{ readonly _tag: string }>) | undefined;
+	readonly initialEvents?: ((id: ThingId, input: Input["Type"]) => ReadonlyArray<DomainEventsOf<Agg>>) | undefined;
 	/** Who may make one (left out: only its plugin's server code). E.g. `{ atLeast: editor }`. */
 	readonly make?: Parameters<Plugin<string>["thing"]>[1]["make"] | undefined;
 	readonly seed?: { readonly name: string; readonly input: Input["Type"] } | undefined;
@@ -90,7 +96,9 @@ export interface DefineDomainThingConfig<
 	/** Default tick granting all commands (defaults to `"edit"` or last declared tick). */
 	readonly writeTick?: (keyof Ticks & string) | undefined;
 	readonly viewTicks?: Readonly<Partial<Record<keyof Views & string, keyof Ticks & string>>> | undefined;
-	readonly commandTicks?: Readonly<Record<string, keyof Ticks & string>> | undefined;
+	readonly commandTicks?:
+		| Readonly<Partial<Record<DomainCommandTagOf<DomainCommandsOf<Agg>>, keyof Ticks & string>>>
+		| undefined;
 	/** Optional declared Chord push event channels. */
 	readonly events?: Events | undefined;
 	readonly eventTick?: (keyof Ticks & string) | undefined;
@@ -101,20 +109,26 @@ export interface DefineDomainThingConfig<
 /**
  * Compiles an `@alchemy.run/domain` Aggregate + Views into a Pi Roam `ThingKind`
  * whose state members, closed method args, wire `Accepted | Rejected` outcomes,
- * events, and tick grants are derived directly via `toPiSchema`.
+ * events, tick grants, and contract name are preserved in the compiled Chord `Contract`.
  */
 export function defineDomainThing<
 	P extends string,
-	Agg extends DomainAggregateClass,
-	Views extends Readonly<Record<string, DomainViewClass>>,
-	Input extends Schema.Top,
-	Ticks extends Readonly<Record<string, DomainTickConfig>>,
-	Events extends Readonly<Record<string, Schema.Top>> = Readonly<Record<string, never>>,
+	const Name extends string,
+	const V extends number = 1,
+	Agg extends DomainAggregateClass = DomainAggregateClass,
+	Views extends Readonly<Record<string, DomainViewClass>> = Readonly<Record<string, DomainViewClass>>,
+	Input extends Schema.Top = Schema.Top,
+	Ticks extends Readonly<Record<string, DomainTickConfig>> = Readonly<Record<string, DomainTickConfig>>,
+	Events extends Readonly<Record<string, Schema.Top>> = Record<never, never>,
 	const IdField extends string = string,
 >(
 	plug: Plugin<P>,
-	config: DefineDomainThingConfig<Agg, Views, Input, Ticks, Events, IdField>,
-): DomainThing<ThingKind<Contract, Input["Type"], unknown>, Agg, Views, Input, Events, IdField, keyof Ticks & string> {
+	config: DefineDomainThingConfig<Name, V, Agg, Views, Input, Ticks, Events, IdField>,
+): ThingKind<
+	DomainThingContract<`${P}.${Name}`, V, Agg, Views, Input, Events, IdField, keyof Ticks & string, Name>,
+	Input["Type"],
+	undefined
+> {
 	const tickNames = Object.keys(config.ticks);
 	if (tickNames.length === 0) {
 		throw new Error(`defineDomainThing("${config.name}"): at least one tick is required`);
@@ -156,9 +170,10 @@ export function defineDomainThing<
 			readonly tick: string;
 		}
 	>();
-	for (const cmdCls of config.aggregate.definition.commands) {
+	const commandTicksMap = config.commandTicks as Readonly<Record<string, string | undefined>> | undefined;
+	for (const cmdCls of config.aggregate.definition.commands ?? []) {
 		const methodName = lowerFirst(cmdCls.tag);
-		const tick = config.commandTicks?.[cmdCls.tag] ?? defaultWriteTick;
+		const tick = commandTicksMap?.[cmdCls.tag] ?? defaultWriteTick;
 		if (!givesByTick.has(tick)) {
 			throw new Error(`defineDomainThing("${config.name}"): unknown command tick "${tick}" for "${cmdCls.tag}"`);
 		}
@@ -178,7 +193,7 @@ export function defineDomainThing<
 	}
 
 	const eventSchemas: Record<string, PiSchema<unknown>> = {};
-	const eventDecls: Record<string, EventDeclaration<any>> = {};
+	const eventDecls: Record<string, EventDeclaration<PiSchema>> = {};
 	const eventsRecord = (config.events ?? {}) as Events;
 	for (const [evKey, evSchema] of Object.entries(eventsRecord)) {
 		const piEv = toPiSchema(evSchema);
@@ -223,7 +238,7 @@ export function defineDomainThing<
 		views: initialViews,
 	} as unknown as JsonValue;
 
-	const storeValue = plug.thingValue(kind as ThingKind<Contract, any, unknown>, `${config.name}-store`, {
+	const storeValue = plug.thingValue(kind as ThingKind, `${config.name}-store`, {
 		version: storeVersion,
 		schema: unknown() as unknown as PiSchema<JsonValue>,
 		empty: emptySnapshot,
@@ -235,13 +250,15 @@ export function defineDomainThing<
 			: {}),
 	});
 
-	const domain: DomainThingMeta<Agg, Views, Input, Events, IdField, keyof Ticks & string> = {
+	const domain: DomainThingMeta<Agg, Views, Input, Events, IdField, keyof Ticks & string, Name> = {
 		name: config.name,
 		aggregate: config.aggregate,
 		idField: config.idField,
 		views: config.views,
 		inputSchema: config.input,
-		initialEvents: config.initialEvents,
+		initialEvents: config.initialEvents as
+			| ((id: ThingId, input: Input["Type"]) => ReadonlyArray<{ readonly _tag: string }>)
+			| undefined,
 		commandMeta,
 		viewMeta,
 		events: eventsRecord,
@@ -253,13 +270,10 @@ export function defineDomainThing<
 		eventDecls,
 	};
 
-	return Object.assign(kind, { domain }) as unknown as DomainThing<
-		ThingKind<Contract, Input["Type"], unknown>,
-		Agg,
-		Views,
-		Input,
-		Events,
-		IdField,
-		keyof Ticks & string
+	attachDomainMeta(kind, domain);
+	return kind as unknown as ThingKind<
+		DomainThingContract<`${P}.${Name}`, V, Agg, Views, Input, Events, IdField, keyof Ticks & string, Name>,
+		Input["Type"],
+		undefined
 	>;
 }

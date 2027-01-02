@@ -27,5 +27,14 @@ or {
 	},
 	`Effect.catchCause(() => Effect.void)` as $match where {
 		register_diagnostic(span=$match, message="Silent Effect.catchCause(() => Effect.void) swallows errors and defects; inspect Cause and report unexpected failures.", severity="error")
+	},
+	`Layer.Layer<any, $...>` as $match where {
+		register_diagnostic(span=$match, message="Layer.Layer<any, ...> erases Effect service requirements; use nominal service tags and typed Layer constraints.", severity="error")
+	},
+	`Query.StreamService<any>()` as $match where {
+		register_diagnostic(span=$match, message="Query.StreamService<any>() erases query service identity; use a nominal service tag.", severity="error")
+	},
+	`Command.Service<any>()` as $match where {
+		register_diagnostic(span=$match, message="Command.Service<any>() erases command service identity; use a nominal service tag.", severity="error")
 	}
 }

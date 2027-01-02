@@ -34,6 +34,7 @@ import {
 	Command as DomainCmd,
 	CurrentThingCall,
 	defineDomainThing,
+	domainMetaOf,
 	Event,
 	predictDomainView,
 	Rejection,
@@ -132,10 +133,11 @@ describe("Domain test harness & optimistic prediction", () => {
 		assert.deepEqual(h.view("doc"), { title: "Updated", enabled: true, notes: "Saved" });
 
 		// Optimistic prediction folds pure decide + View.evolve without server round-trip
-		const toggleMeta = SmokeDoc.domain.commandMeta.get("ToggleSmokeDoc")!;
+		const smokeMeta = domainMetaOf(SmokeDoc);
+		const toggleMeta = smokeMeta.commandMeta.get("ToggleSmokeDoc")!;
 		const predicted = predictDomainView(
-			SmokeDoc.domain.aggregate,
-			SmokeDoc.domain.views.doc,
+			smokeMeta.aggregate,
+			smokeMeta.views.doc,
 			h.view("doc"),
 			toggleMeta.cls,
 			{ docId: "thing-test", enabled: false },
@@ -150,7 +152,7 @@ describe("Real SQLite kindServer + Worker Tools + DevTools Integration", () => {
 		const labServer = defineFacet((host, self) => {
 			serveDomainThing(host, self, LabThing, {
 				rowFacts: ({ views }) => {
-					const noteCount = (views.summary as { notes: string[] })?.notes.length ?? 0;
+					const noteCount = views.summary.notes.length;
 					return {
 						summary: { noteCount },
 						attention: noteCount > 0 ? "working" : "none",
@@ -224,15 +226,16 @@ describe("Real SQLite kindServer + Worker Tools + DevTools Integration", () => {
 		});
 
 		// 2. Sync fast-path commands + typed wire Rejection
-		await n.holding(leo, ws, docId, async (rawRef, ctx) => {
-			const ref = rawRef as any;
+		await n.holding(leo, ws, docId, async (ref, ctx) => {
+			assert.ok(ref.configureSmokeDoc, "Expected configureSmokeDoc to be granted to Editor");
+			assert.ok(ref.doc, "Expected doc view to be granted to Editor");
 			const rej = await ref.configureSmokeDoc({ title: "  ", notes: "bad" }, ctx);
 			assert.equal(rej._tag, "Rejected");
 			assert.equal(rej.rejection._tag, "TitleEmpty");
 
 			const ok = await ref.configureSmokeDoc({ title: "Beta", notes: "Persisted" }, ctx);
 			assert.equal(ok._tag, "Accepted");
-			await until(ref.doc, (d: { title: string }) => d.title === "Beta", ctx);
+			await until(ref.doc, (d) => d.title === "Beta", ctx);
 		});
 
 		// 3. Concurrent async OCC + CurrentThingCall + Chord push event

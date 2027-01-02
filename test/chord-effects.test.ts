@@ -307,11 +307,7 @@ describe("Chord Effects — real Chord multi-host verification", () => {
 		// Subscribe to live events first (buffered), then drain historical pages via `Stream.paginate`,
 		// and deduplicate by `seq` as the stream transitions from history -> live tail.
 		const historyStream = Stream.paginate(0, (cursor) =>
-			callHold<
-				typeof LogContract,
-				"fetchPage",
-				{ entries: Array<{ seq: number; text: string }>; nextCursor: number; hasMore: number }
-			>(LogContract, { id: "main" }, "fetchPage", { after: cursor, limit: 2 }).pipe(
+			callHold(LogContract, { id: "main" }, "fetchPage", { after: cursor, limit: 2 }).pipe(
 				Effect.map((page) => [
 					page.entries,
 					page.hasMore === 1 ? Option.some(page.nextCursor) : Option.none(),
@@ -459,12 +455,7 @@ describe("Chord Effects — real Chord multi-host verification", () => {
 				Effect.gen(function* () {
 					yield* callHold(LeaseContract, { id: "doc-1" }, "acquire", owner);
 					const heartbeat = yield* Effect.forkScoped(
-						callHold<typeof LeaseContract, "renew", number>(
-							LeaseContract,
-							{ id: "doc-1" },
-							"renew",
-							owner,
-						).pipe(
+						callHold(LeaseContract, { id: "doc-1" }, "renew", owner).pipe(
 							Effect.tap((count) =>
 								count >= 2 ? Deferred.succeed(renewedAtLeastTwice, undefined) : Effect.void,
 							),
@@ -869,12 +860,9 @@ describe("Chord Effects — real Chord multi-host verification", () => {
 
 		const result = await Effect.runPromise(
 			Effect.gen(function* () {
-				return yield* callHold<typeof EchoContract, "echo", string>(
-					EchoContract,
-					{ id: "e1" },
-					"echo",
-					"hello",
-				).pipe(Effect.withSpan("chord.call", { attributes: { method: "echo", id: "e1" } }));
+				return yield* callHold(EchoContract, { id: "e1" }, "echo", "hello").pipe(
+					Effect.withSpan("chord.call", { attributes: { method: "echo", id: "e1" } }),
+				);
 			}).pipe(
 				Effect.withSpan("chord.workflow", { attributes: { feature: "trace-test" } }),
 				Effect.withTracer(capturingTracer),

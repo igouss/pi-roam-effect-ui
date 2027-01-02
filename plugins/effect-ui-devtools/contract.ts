@@ -130,6 +130,20 @@ export const CountEntriesInputSchema = Schema.Struct({
 	instance: Schema.optional(Schema.Number),
 });
 
+export const CountEntriesResultSchema = Schema.Struct({
+	total: Schema.Number,
+	messages: Schema.Number,
+	commands: Schema.Number,
+});
+export type CountEntriesResult = typeof CountEntriesResultSchema.Type;
+
+export const GetChainResultSchema = Schema.Struct({
+	seq: Schema.Number,
+	back: Schema.Array(PiJsonValueSchema),
+	forward: Schema.Array(PiJsonValueSchema),
+});
+export type GetChainResult = typeof GetChainResultSchema.Type;
+
 export const GetEntryInputSchema = Schema.Struct({
 	session: Schema.optional(Schema.String),
 	seq: Schema.Number,
@@ -209,13 +223,13 @@ export const EffectUiInspector = effectUiDevtoolsPlugin.thing("inspector", {
 		listSessions: method(toPiSchema(EmptyInputSchema), SessionSummariesPi),
 		listInstances: method(toPiSchema(OptionalSessionInputSchema), AnyJsonArrayPi),
 		listEntries: method(toPiSchema(ListEntriesInputSchema), AnyJsonArrayPi),
-		countEntries: method(toPiSchema(CountEntriesInputSchema), AnyJsonPi),
+		countEntries: method(toPiSchema(CountEntriesInputSchema), toPiSchema(CountEntriesResultSchema)),
 		getEntry: method(toPiSchema(GetEntryInputSchema), AnyJsonPi),
-		getChain: method(toPiSchema(GetChainInputSchema), AnyJsonPi),
+		getChain: method(toPiSchema(GetChainInputSchema), toPiSchema(GetChainResultSchema)),
 		getState: method(toPiSchema(GetStateInputSchema), AnyJsonPi),
 		diffState: method(toPiSchema(DiffStateInputSchema), AnyJsonArrayPi),
 		findInstances: method(toPiSchema(FindInstancesInputSchema), AnyJsonPi),
-		requestControl: method(toPiSchema(RequestControlInputSchema), AnyJsonPi),
+		requestControl: method(toPiSchema(RequestControlInputSchema), toPiSchema(InspectorControlResultSchema)),
 		replyControlResult: method(toPiSchema(InspectorControlResultSchema), toPiSchema(OkResultSchema)),
 		reportSessionMeta: method(toPiSchema(ReportSessionMetaInputSchema), toPiSchema(OkResultSchema)),
 	},
